@@ -10,9 +10,15 @@ module sees exactly the same window.
 
 Outputs (in <out>/processed/<split>/):
   targets.parquet       one row per customer who bought in the target week:
-                        customer_idx, articles (sorted unique list), n_items,
-                        n_cold_items, n_hist_purchases, activity_bucket, is_cold_user
-  target_pairs.parquet  customer_idx, article_idx, is_cold_item  (deduplicated)
+                        customer_idx, articles (sorted unique list), n_items, n_cold_items,
+                        n_hist_purchases, activity_bucket, is_cold_user          (all history < C)
+                        n_hist_purchases_window, is_cold_user_window             (last history_weeks)
+  target_pairs.parquet  customer_idx, article_idx, is_cold_item, is_cold_item_window (deduplicated)
+
+Two cold-start definitions:
+  is_cold_*         never seen at all before C (true cold start)
+  is_cold_*_window  not seen inside the retriever's training window (what the
+                    model actually experiences, since load_history() is truncated)
   split.json            dates and sizes
 """
 from __future__ import annotations
@@ -22,7 +28,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
-from .config import Paths, history_start
+from .config import Paths, collect, history_start
 
 
 def bucket_labels(edges: list[int]) -> list[str]:
@@ -46,19 +52,27 @@ def bucket_expr(col: str, edges: list[int]) -> pl.Expr:
 def build_split(tx: pl.LazyFrame, cutoff: date, cfg: dict) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     end = cutoff + timedelta(days=int(cfg["target_days"]))
     before = tx.filter(pl.col("t_dat") < pl.lit(cutoff))
+    hs = history_start(cfg, cutoff)
+    window = before.filter(pl.col("t_dat") >= pl.lit(hs)) if hs else before
 
-    # items sold at least once before the cutoff (full history, not the truncated window)
-    seen_items = before.select("article_idx").unique().with_columns(pl.lit(False).alias("is_cold_item"))
-    pairs = (
+    def seen(lf: pl.LazyFrame, flag: str) -> pl.LazyFrame:
+        return lf.select("article_idx").unique().with_columns(pl.lit(False).alias(flag))
+
+    pairs = collect(
         tx.filter((pl.col("t_dat") >= pl.lit(cutoff)) & (pl.col("t_dat") < pl.lit(end)))
         .select("customer_idx", "article_idx").unique()  # a 2-unit purchase is one relevant item
-        .join(seen_items, on="article_idx", how="left")
-        .with_columns(pl.col("is_cold_item").fill_null(True))
-        .sort("customer_idx", "article_idx")
-        .collect()
-    )
+        .join(seen(before, "is_cold_item"), on="article_idx", how="left")
+        .join(seen(window, "is_cold_item_window"), on="article_idx", how="left")
+        .with_columns(pl.col("is_cold_item", "is_cold_item_window").fill_null(True))
+    ).sort("customer_idx", "article_idx")
 
-    hist_counts = before.group_by("customer_idx").agg(pl.len().cast(pl.Int32).alias("n_hist_purchases"))
+    hist_counts = collect(
+        before.group_by("customer_idx").agg(
+            pl.len().cast(pl.Int32).alias("n_hist_purchases"),
+            (pl.col("t_dat") >= pl.lit(hs)).sum().cast(pl.Int32).alias("n_hist_purchases_window")
+            if hs else pl.len().cast(pl.Int32).alias("n_hist_purchases_window"),
+        )
+    )
     targets = (
         pairs.lazy()
         .group_by("customer_idx")
@@ -67,17 +81,17 @@ def build_split(tx: pl.LazyFrame, cutoff: date, cfg: dict) -> tuple[pl.DataFrame
             pl.len().cast(pl.Int32).alias("n_items"),
             pl.col("is_cold_item").sum().cast(pl.Int32).alias("n_cold_items"),
         )
-        .join(hist_counts, on="customer_idx", how="left")
-        .with_columns(pl.col("n_hist_purchases").fill_null(0))
+        .join(hist_counts.lazy(), on="customer_idx", how="left")
+        .with_columns(pl.col("n_hist_purchases", "n_hist_purchases_window").fill_null(0))
         .with_columns(
             bucket_expr("n_hist_purchases", cfg["activity_edges"]).alias("activity_bucket"),
             (pl.col("n_hist_purchases") == 0).alias("is_cold_user"),
+            (pl.col("n_hist_purchases_window") == 0).alias("is_cold_user_window"),
         )
         .sort("customer_idx")
         .collect()
     )
 
-    hs = history_start(cfg, cutoff)
     info = {
         "cutoff": str(cutoff),
         "target_end_exclusive": str(end),
@@ -86,6 +100,8 @@ def build_split(tx: pl.LazyFrame, cutoff: date, cfg: dict) -> tuple[pl.DataFrame
         "n_target_pairs": pairs.height,
         "pct_cold_users": round(100 * targets["is_cold_user"].mean(), 2) if targets.height else 0.0,
         "pct_cold_item_pairs": round(100 * pairs["is_cold_item"].mean(), 2) if pairs.height else 0.0,
+        "pct_cold_users_window": round(100 * targets["is_cold_user_window"].mean(), 2) if targets.height else 0.0,
+        "pct_cold_item_pairs_window": round(100 * pairs["is_cold_item_window"].mean(), 2) if pairs.height else 0.0,
         "activity_buckets": dict(targets.group_by("activity_bucket").len().sort("activity_bucket").iter_rows()),
     }
     return targets, pairs, info
