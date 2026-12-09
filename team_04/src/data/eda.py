@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import date
 
 import matplotlib
 
@@ -21,16 +22,17 @@ import matplotlib.pyplot as plt  # noqa: E402
 import polars as pl  # noqa: E402
 
 from . import api  # noqa: E402
-from .config import ROOT, Paths, load_config  # noqa: E402
+from .config import ROOT, Paths, collect, load_config  # noqa: E402
 
 
 def repurchase_rate(split: str, variant: str, cfg: dict) -> float:
     """Share of target (customer, article) pairs the customer had already bought before."""
     pairs = api.load_target_pairs(split, variant, cfg)
-    seen = (
+    # semi-join first: only past purchases of the target pairs, not all ~27M unique pairs
+    seen = collect(
         api.load_history(split, variant, cfg, history_weeks=None, lazy=True)
+        .join(pairs.lazy().select("customer_idx", "article_idx"), on=["customer_idx", "article_idx"], how="semi")
         .select("customer_idx", "article_idx").unique().with_columns(pl.lit(True).alias("seen"))
-        .collect()
     )
     j = pairs.join(seen, on=["customer_idx", "article_idx"], how="left")
     return round(100 * j["seen"].fill_null(False).mean(), 2) if j.height else 0.0
@@ -53,8 +55,12 @@ def main() -> None:
     meta = json.loads((P.interim / "meta.json").read_text())
 
     # weekly volume
-    weekly = (tx.group_by(pl.col("t_dat").dt.truncate("1w").alias("week")).agg(pl.len().alias("n"))
-              .sort("week").collect())
+    # weeks aligned with the splits: Wednesday -> Tuesday (2018-09-19 is a Wednesday)
+    anchor = date(2018, 9, 19)
+    weekly = collect(
+        tx.group_by(((pl.col("t_dat") - pl.lit(anchor)).dt.total_days() // 7).alias("w")).agg(pl.len().alias("n"))
+    ).sort("w")
+    weekly = weekly.with_columns((pl.lit(anchor) + pl.duration(days=pl.col("w") * 7)).alias("week"))
     fig, ax = plt.subplots(figsize=(7, 3))
     ax.plot(weekly["week"].to_list(), weekly["n"].to_list())
     for name, c in cfg["splits"].items():
@@ -64,7 +70,7 @@ def main() -> None:
     fig.tight_layout(); fig.savefig(fig_dir / f"data_weekly_transactions{sfx}.png", dpi=200); plt.close(fig)
 
     # item popularity long tail
-    pop = tx.group_by("article_idx").agg(pl.len().alias("n")).sort("n", descending=True).collect()
+    pop = collect(tx.group_by("article_idx").agg(pl.len().alias("n"))).sort("n", descending=True)
     fig, ax = plt.subplots(figsize=(4.5, 3.2))
     ax.loglog(range(1, pop.height + 1), pop["n"].to_list())
     ax.set_xlabel("article rank"); ax.set_ylabel("purchases"); ax.set_title("Item popularity (log-log)")
@@ -72,7 +78,7 @@ def main() -> None:
     top1pct = pop.head(max(1, pop.height // 100))["n"].sum() / pop["n"].sum()
 
     # purchases per customer
-    per_c = tx.group_by("customer_idx").agg(pl.len().alias("n")).collect()["n"]
+    per_c = collect(tx.group_by("customer_idx").agg(pl.len().alias("n")))["n"]
     fig, ax = plt.subplots(figsize=(4.5, 3.2))
     ax.hist(per_c.clip(upper_bound=200).to_list(), bins=100, log=True)
     ax.set_xlabel("purchases per customer (clipped at 200)"); ax.set_ylabel("customers (log)")
@@ -83,14 +89,15 @@ def main() -> None:
     rows = []
     for name in cfg["splits"]:
         info = api.load_split_info(name, variant, cfg)
-        hist = api.load_history(name, variant, cfg, lazy=True).select(
+        hist = collect(api.load_history(name, variant, cfg, lazy=True).select(
             pl.len().alias("n_tx"), pl.col("customer_idx").n_unique().alias("n_users"),
-            pl.col("article_idx").n_unique().alias("n_items")).collect().row(0, named=True)
+            pl.col("article_idx").n_unique().alias("n_items"))).row(0, named=True)
         rows.append({
             "split": name, "target_week": f"{info['cutoff']} .. {info['target_end_exclusive']} (excl.)",
             "history_tx": hist["n_tx"], "history_users": hist["n_users"], "history_items": hist["n_items"],
             "target_customers": info["n_target_customers"], "target_pairs": info["n_target_pairs"],
             "cold_users_pct": info["pct_cold_users"], "cold_item_pairs_pct": info["pct_cold_item_pairs"],
+            "cold_users_window_pct": info["pct_cold_users_window"],
             "repurchase_pct": repurchase_rate(name, variant, cfg),
         })
     table = pl.DataFrame(rows)

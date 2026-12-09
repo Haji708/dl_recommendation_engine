@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: data-download data data-dev eda eda-dev test
+.PHONY: data-download data data-dev eda eda-dev test pipeline
 
 # ---------- data module ----------
 data-download:  ## download the three H&M CSVs from Kaggle into data/raw
@@ -17,6 +17,9 @@ eda:            ## split table + dataset figures for the paper
 
 eda-dev:
 	$(PY) -m src.data.eda --variant dev
+
+pipeline:       ## tests -> dev -> full -> eda, logged to data/logs/pipeline.log
+	bash scripts/run_data_pipeline.sh
 
 # ---------- tests ----------
 test:
