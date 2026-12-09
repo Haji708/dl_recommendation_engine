@@ -12,7 +12,9 @@ PY=${PY:-python}
 {
   echo "===== $(date '+%F %T')  steps: ${STEPS[*]}"
   echo "python: $($PY --version 2>&1)  polars: $($PY -c 'import polars; print(polars.__version__)' 2>&1)"
-  echo "machine: $(uname -sm)  RAM: $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GB"
+  mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null)
+  mem_b=${mem_kb:+$((mem_kb * 1024))}
+  echo "machine: $(uname -sm)  RAM: $(( ${mem_b:-$(sysctl -n hw.memsize 2>/dev/null || echo 0)} / 1073741824 )) GB"
 } | tee "$LOG"
 
 run() {
@@ -20,7 +22,11 @@ run() {
   echo "----- [$name] $*" | tee -a "$LOG"
   local t0=$SECONDS
   local cmd=("$@")
-  [[ -x /usr/bin/time ]] && cmd=(/usr/bin/time -l "$@")   # macOS: also logs peak memory
+  if [[ "$(uname)" == "Darwin" && -x /usr/bin/time ]]; then
+    cmd=(/usr/bin/time -l "$@")        # macOS: also logs peak memory
+  elif /usr/bin/time -v true >/dev/null 2>&1; then
+    cmd=(/usr/bin/time -v "$@")        # Linux (GNU time): also logs peak memory
+  fi
   if "${cmd[@]}" >>"$LOG" 2>&1; then
     echo "----- [$name] OK in $((SECONDS - t0))s" | tee -a "$LOG"
   else
