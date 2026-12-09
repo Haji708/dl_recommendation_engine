@@ -20,14 +20,7 @@ import json
 
 import polars as pl
 
-from .config import Paths
-
-
-def _collect(lf: pl.LazyFrame) -> pl.DataFrame:
-    try:
-        return lf.collect(engine="streaming")
-    except TypeError:  # older polars without the engine argument
-        return lf.collect()
+from .config import Paths, collect
 
 
 def _make_map(df: pl.DataFrame, id_col: str, idx_col: str) -> pl.DataFrame:
@@ -110,8 +103,8 @@ def build_interim(cfg: dict, variant: str = "full") -> dict:
                 "price": pl.Float64,
                 "sales_channel_id": pl.Int8,
             },
+            row_index_name="tx_id",  # original file order, used to break same-day ties
         )
-        .with_row_index("tx_id")  # original file order, used to break same-day ties
         .join(cmap.lazy(), on="customer_id", how="left")
         .join(amap.lazy(), on="article_id", how="left")
         .select(
@@ -127,7 +120,7 @@ def build_interim(cfg: dict, variant: str = "full") -> dict:
     if variant == "dev":
         every = int(cfg["dev_sample_every"])
         tx = tx.filter(pl.col("customer_idx") % every == 0)
-    tx = _collect(tx).sort("tx_id")
+    tx = collect(tx).sort("tx_id")
 
     n_bad_c = tx["customer_idx"].null_count()
     n_bad_a = tx["article_idx"].null_count()

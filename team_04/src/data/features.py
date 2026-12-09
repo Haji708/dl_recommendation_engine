@@ -24,7 +24,7 @@ from datetime import date, timedelta
 
 import polars as pl
 
-from .config import Paths, all_cutoffs, history_start
+from .config import Paths, all_cutoffs, collect, history_start
 
 
 def _days_since(cutoff: date, col: str) -> pl.Expr:
@@ -48,10 +48,11 @@ def build_item_features(tx: pl.LazyFrame, articles: pl.DataFrame, cutoff: date, 
         pl.col("t_dat").max().alias("last_sale"),
     )
 
+    stats = collect(stats)
     code_cols = [f"{c}_code" for c in cfg["article_cat_cols"]]
     items = (
         articles.lazy().select("article_idx", *code_cols)
-        .join(stats, on="article_idx", how="left")
+        .join(stats.lazy(), on="article_idx", how="left")
         .with_columns(
             pl.col("sales_1w", "sales_4w", "sales_hist", "buyers_4w").fill_null(0),
             _days_since(cutoff, "first_sale").alias("days_since_first_sale"),
@@ -79,14 +80,18 @@ def build_user_features(
         pl.col("t_dat").max().alias("last_purchase"),
         (pl.col("sales_channel_id") == 2).mean().cast(pl.Float32).alias("online_ratio"),
     )
+    stats = collect(stats)
 
     # favourite index group (Ladieswear, Menswear, ...): most purchases, ties -> smallest code
-    fav = (
+    fav_counts = collect(
         before.join(articles.lazy().select("article_idx", "index_group_no_code"), on="article_idx", how="left")
         .group_by("customer_idx", "index_group_no_code").agg(pl.len().alias("n"))
-        .sort(["customer_idx", "n", "index_group_no_code"], descending=[False, True, False])
-        .unique(subset="customer_idx", keep="first", maintain_order=True)
-        .select("customer_idx", pl.col("index_group_no_code").alias("fav_index_group_no_code"))
+    )
+    fav = fav_counts.lazy().group_by("customer_idx").agg(
+        pl.col("index_group_no_code")
+        .sort_by("n", "index_group_no_code", descending=[True, False])
+        .first()
+        .alias("fav_index_group_no_code")
     )
 
     age_median = customers["age"].median()
@@ -105,7 +110,7 @@ def build_user_features(
             pl.col("age").fill_null(age_median).cast(pl.Float32),
             "FN", "Active", *code_cols,
         )
-        .join(stats, on="customer_idx", how="left")
+        .join(stats.lazy(), on="customer_idx", how="left")
         .join(fav, on="customer_idx", how="left")
         .with_columns(
             pl.col("n_purchases", "n_purchases_4w", "n_distinct_articles", "fav_index_group_no_code").fill_null(0),
@@ -123,21 +128,20 @@ def build_user_features(
 def build_user_sequences(tx: pl.LazyFrame, cutoff: date, cfg: dict) -> pl.DataFrame:
     """Last `seq_len` purchased articles before the cutoff, oldest first, most recent LAST.
 
-    Same article bought several times on the same day counts once.
+    Same article bought several times on the same day counts once; same-day
+    purchases keep the original file order (tx_id).
     Users with no history have no row (treat a missing row as an empty sequence).
     """
     n = int(cfg["seq_len"])
-    return (
+    # Order is made explicit with sort_by inside the aggregation: since polars 2.0
+    # collect() streams by default and group_by does not keep row order.
+    return collect(
         tx.filter(pl.col("t_dat") < pl.lit(cutoff))
         .group_by("customer_idx", "t_dat", "article_idx").agg(pl.col("tx_id").min())
-        .sort("customer_idx", "t_dat", "tx_id")
-        # within each group polars keeps the row order, so tail() = most recent
-        .group_by("customer_idx", maintain_order=True)
-        .agg(pl.col("article_idx").tail(n).alias("seq"))
+        .group_by("customer_idx")
+        .agg(pl.col("article_idx").sort_by("t_dat", "tx_id").tail(n).alias("seq"))
         .with_columns(pl.col("seq").list.len().cast(pl.Int32).alias("seq_len"))
-        .sort("customer_idx")
-        .collect()
-    )
+    ).sort("customer_idx")
 
 
 def build_features(cfg: dict, variant: str = "full", names: list[str] | None = None) -> dict:
@@ -145,6 +149,8 @@ def build_features(cfg: dict, variant: str = "full", names: list[str] | None = N
     tx = pl.scan_parquet(P.interim / "transactions.parquet")
     customers = pl.read_parquet(P.interim / "customers.parquet")
     articles = pl.read_parquet(P.interim / "articles.parquet")
+    if variant == "dev":  # keep only the sampled customers, not 1.37M fake cold users
+        customers = customers.filter(pl.col("customer_idx") % int(cfg["dev_sample_every"]) == 0)
 
     out = {}
     for name, cutoff in all_cutoffs(cfg).items():

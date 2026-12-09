@@ -5,6 +5,7 @@ import os
 from datetime import date, timedelta
 from pathlib import Path
 
+import polars as pl
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]  # team_04/
@@ -71,3 +72,14 @@ def cutoff_of(cfg: dict, name: str) -> date:
 def history_start(cfg: dict, cutoff: date, history_weeks="config") -> date | None:
     weeks = cfg.get("history_weeks") if history_weeks == "config" else history_weeks
     return None if weeks is None else cutoff - timedelta(weeks=int(weeks))
+
+
+def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
+    """Collect with the streaming engine (low memory) when available.
+
+    Only for order-insensitive queries: aggregations, filters, joins.
+    """
+    try:
+        return lf.collect(engine="streaming")
+    except TypeError:  # polars without the engine argument
+        return lf.collect()
