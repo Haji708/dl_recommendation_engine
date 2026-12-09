@@ -1,0 +1,10 @@
+# Python 3.13. Data module (pinned). Other modules: add your own pins below.
+polars==2.2.0
+pyarrow==26.0.1
+pandas==3.1.2
+numpy==2.5.5
+pyyaml==6.0.4
+matplotlib==3.11.2
+pytest==9.2.0
+kaggle==2.2.5
+six==1.17.0
