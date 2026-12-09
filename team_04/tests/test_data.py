@@ -42,7 +42,9 @@ def aid(j: int) -> str:
 
 
 NEW_ART = N_ART - 1      # first sold inside the val week -> cold item for val
+OLD_ART = N_ART - 2      # sold long ago + in the val week -> cold only inside the 4-week window
 COLD_CUST = N_CUST - 5   # first purchase inside the val week -> cold user for val
+OLD_CUST = N_CUST - 4    # bought long ago + in the val week -> cold only inside the window
 
 
 def make_raw(raw_dir) -> list[tuple]:
@@ -71,7 +73,7 @@ def make_raw(raw_dir) -> list[tuple]:
     while d <= END:
         for _ in range(rng.randint(3, 8)):
             i = rng.randrange(N_CUST - 10)  # customers 50..59 have no random history
-            j = rng.randrange(N_ART - 1)
+            j = rng.randrange(N_ART - 2)  # NEW_ART and OLD_ART only appear in the planted rows
             rows.append((d, cid(i), aid(j), round(rng.random() / 10, 6), rng.choice([1, 2])))
         d += timedelta(days=1)
     rows += [
@@ -80,6 +82,8 @@ def make_raw(raw_dir) -> list[tuple]:
         (date(2020, 9, 10), cid(1), aid(2), 0.02, 2),
         (date(2020, 9, 11), cid(3), aid(NEW_ART), 0.05, 1),
         (date(2020, 9, 17), cid(4), aid(NEW_ART), 0.05, 1),
+        (date(2020, 6, 15), cid(OLD_CUST), aid(OLD_ART), 0.04, 1),
+        (date(2020, 9, 12), cid(OLD_CUST), aid(OLD_ART), 0.04, 1),
     ]
     rows.sort(key=lambda r: r[0])  # like the real file: ordered by date
     with open(raw_dir / "transactions_train.csv", "w", newline="") as f:
@@ -126,7 +130,7 @@ def test_id_maps(built):
 
 def test_transactions_complete(built):
     _, cfg, rows, tx, _, _ = built
-    df = api.load_transactions("full", cfg, lazy=False)
+    df = api.load_transactions("full", cfg, lazy=False).sort("tx_id")
     assert df.height == len(rows)
     assert df.null_count().sum_horizontal().item() == 0
     assert df["tx_id"].to_list() == list(range(len(rows)))
@@ -162,8 +166,11 @@ def test_targets_match_bruteforce(built, split):
     for t, c, *_ in tx:
         if t < cutoff:
             hist_n[c] = hist_n.get(c, 0) + 1
-    for c, n, cold in zip(tg["customer_idx"].to_list(), tg["n_hist_purchases"].to_list(), tg["is_cold_user"].to_list()):
-        assert n == hist_n.get(c, 0) and cold == (n == 0)
+    labels = {0: "0", 1: "1-4", 5: "5-19", 20: "20+"}
+    for r in tg.iter_rows(named=True):
+        n = hist_n.get(r["customer_idx"], 0)
+        assert r["n_hist_purchases"] == n and r["is_cold_user"] == (n == 0)
+        assert r["activity_bucket"] == labels[max(k for k in labels if k <= n)]
     pairs = api.load_target_pairs(split, "full", cfg)
     assert pairs.height == sum(len(s) for s in want.values())
 
@@ -183,6 +190,18 @@ def test_cold_flags(built):
     assert it["is_cold_item"].item() is True and it["days_since_first_sale"].item() == -1
 
 
+def test_window_cold_flags(built):
+    _, cfg, _, _, c_idx, a_idx = built
+    row = api.load_targets("val", "full", cfg).filter(pl.col("customer_idx") == c_idx[cid(OLD_CUST)]).row(0, named=True)
+    assert row["is_cold_user"] is False and row["is_cold_user_window"] is True
+    assert row["n_hist_purchases"] == 1 and row["n_hist_purchases_window"] == 0
+    p = api.load_target_pairs("val", "full", cfg).filter(pl.col("article_idx") == a_idx[aid(OLD_ART)]).row(0, named=True)
+    assert p["is_cold_item"] is False and p["is_cold_item_window"] is True
+    # the cold-user customer from the val week is cold under both definitions
+    row = api.load_targets("val", "full", cfg).filter(pl.col("customer_idx") == c_idx[cid(COLD_CUST)]).row(0, named=True)
+    assert row["is_cold_user"] and row["is_cold_user_window"]
+
+
 @pytest.mark.parametrize("split", ["val", "test", "serve"])
 def test_sequences_match_bruteforce(built, split):
     _, cfg, _, tx, _, _ = built
@@ -199,39 +218,76 @@ def test_sequences_match_bruteforce(built, split):
     assert got == {c: s[-5:] for c, s in per_user.items()}
 
 
-def test_features_no_leakage_and_bruteforce(built):
-    _, cfg, _, tx, _, a_idx = built
-    cutoff = CUTOFFS["val"]
-    items = api.load_item_features("val", "full", cfg)
-    users = api.load_user_features("val", "full", cfg)
-    assert items.height == N_ART and users.height == N_CUST
-    assert items["days_since_first_sale"].min() >= -1 and users["days_since_last_purchase"].min() >= -1
-    for j in (0, 5, NEW_ART):
-        a = a_idx[aid(j)]
-        row = items.filter(pl.col("article_idx") == a).row(0, named=True)
-        assert row["sales_1w"] == sum(1 for t, _, x, _ in tx if x == a and cutoff - timedelta(7) <= t < cutoff)
-        assert row["sales_4w"] == sum(1 for t, _, x, _ in tx if x == a and cutoff - timedelta(28) <= t < cutoff)
-    n_before = {}
-    for t, c, *_ in tx:
-        if t < cutoff:
-            n_before[c] = n_before.get(c, 0) + 1
-    for c, n in zip(users["customer_idx"], users["n_purchases"]):
-        assert n == n_before.get(c, 0)
-    for col in [c for c in users.columns if c.endswith("_code")] + [c for c in items.columns if c.endswith("_code")]:
-        df = users if col in users.columns else items
-        assert df[col].min() >= 0
+@pytest.mark.parametrize("split", ["val", "test", "serve"])
+def test_features_match_bruteforce(built, split):
+    """Every item and user, every count column. Transactions exist on every cutoff
+    day, so a `<=` instead of `<` leak changes counts and makes days_since_* == 0."""
+    _, cfg, _, tx, _, _ = built
+    cutoff = {**CUTOFFS, "serve": date(2020, 9, 23)}[split]
+    before = [(t, c, a) for t, c, a, _ in tx if t < cutoff]
+    hs = cutoff - timedelta(weeks=4)
+
+    items = api.load_item_features(split, "full", cfg)
+    assert items.height == N_ART
+    for r in items.iter_rows(named=True):
+        a = r["article_idx"]
+        rows = [(t, c) for t, c, x in before if x == a]
+        assert r["sales_1w"] == sum(t >= cutoff - timedelta(7) for t, _ in rows)
+        assert r["sales_4w"] == sum(t >= cutoff - timedelta(28) for t, _ in rows)
+        assert r["sales_hist"] == sum(t >= hs for t, _ in rows)
+        assert r["buyers_4w"] == len({c for t, c in rows if t >= cutoff - timedelta(28)})
+        assert r["is_cold_item"] == (not rows)
+        if rows:
+            assert r["days_since_last_sale"] == (cutoff - max(t for t, _ in rows)).days >= 1
+            assert r["days_since_first_sale"] == (cutoff - min(t for t, _ in rows)).days
+        else:
+            assert r["days_since_last_sale"] == r["days_since_first_sale"] == -1
+
+    users = api.load_user_features(split, "full", cfg)
+    assert users.height == N_CUST
+    for r in users.iter_rows(named=True):
+        rows = [(t, a) for t, c, a in before if c == r["customer_idx"]]
+        assert r["n_purchases"] == len(rows)
+        assert r["n_purchases_4w"] == sum(t >= cutoff - timedelta(28) for t, _ in rows)
+        assert r["n_distinct_articles"] == len({a for _, a in rows})
+        assert r["is_cold_user"] == (not rows)
+        if rows:
+            assert r["days_since_last_purchase"] == (cutoff - max(t for t, _ in rows)).days >= 1
+        else:
+            assert r["days_since_last_purchase"] == -1
+
+
+def test_codes_reserve_zero(built):
+    _, cfg, *_ = built
+    vocab = api.load_vocab("full", cfg)
+    for df in (api.load_item_features("val", "full", cfg), api.load_user_features("val", "full", cfg)):
+        for col in [c for c in df.columns if c.endswith("_code") and c in vocab]:
+            # synthetic data has no missing categories -> every code is 1..vocab-1, max used
+            assert df[col].min() >= 1, col
+            assert df[col].max() == vocab[col] - 1, col
 
 
 def test_dev_sample_is_deterministic(built, tmp_path):
     tmp, cfg, *_ = built
-    dev = api.load_transactions("dev", cfg, lazy=False)
+    dev = api.load_transactions("dev", cfg, lazy=False).sort("tx_id")
     assert dev.height > 0 and (dev["customer_idx"] % 2 == 0).all()
     cfg2 = make_cfg(tmp, name="out_again")
     run(cfg2, "dev")
-    assert_frame_equal(dev, api.load_transactions("dev", cfg2, lazy=False))
+    assert_frame_equal(dev, api.load_transactions("dev", cfg2, lazy=False).sort("tx_id"))
     assert_frame_equal(api.load_targets("val", "dev", cfg), api.load_targets("val", "dev", cfg2))
     # dev and full share the same ID maps
     assert_frame_equal(api.load_maps("dev", cfg)[1], api.load_maps("full", cfg)[1])
+    # dev user features only cover the sampled customers
+    users = api.load_user_features("val", "dev", cfg)
+    assert users.height == N_CUST // 2 and (users["customer_idx"] % 2 == 0).all()
+
+
+def test_check_fit(built):
+    _, cfg, *_ = built
+    api.check_fit("ranker_train", "ranker_train", cfg)
+    api.check_fit("val", "test", cfg)
+    with pytest.raises(ValueError):
+        api.check_fit("val", "ranker_train", cfg)
 
 
 def test_pad_sequences():
