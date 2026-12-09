@@ -23,6 +23,20 @@ make eda             # split table + figures -> report/tables, report/figures
 | `serve` | features as of 2020-09-23 | demo / API, no targets |
 
 For a split with cutoff C, every input (history, features, sequences) uses only `t_dat < C`.
+
+### Two-stage protocol (agree on this as a team)
+
+| Target week | Retriever trained on | Candidates for | Reranker |
+|---|---|---|---|
+| `ranker_train` | `load_history("ranker_train")` | ranker_train customers | **fit** on these labels |
+| `val` | `load_history("val")` | val customers | evaluate; tune hyper-parameters |
+| `test` | `load_history("test")` | test customers | refit on `val` labels with the chosen hyper-parameters, evaluate once |
+
+A retriever trained on `load_history("val")` must never generate candidates for
+`ranker_train`: the ranker_train week is inside its training data, so recall looks
+too good and the reranker learns to over-trust the retrieval score.
+`api.check_fit(train_split, eval_split)` raises if a model would be used on an
+earlier week than the one it was trained for.
 `load_history(split)` returns the last `history_weeks` (default 26) weeks before C;
 user/item statistics use all history before C. Dates live in `configs/data.yaml`.
 
@@ -33,8 +47,9 @@ from src.data import api
 
 hist    = api.load_history("ranker_train")     # t_dat, customer_idx, article_idx, price, sales_channel_id, tx_id
 targets = api.load_targets("val")              # customer_idx, articles (list), n_items, n_cold_items,
-                                               # n_hist_purchases, activity_bucket, is_cold_user
-pairs   = api.load_target_pairs("val")         # customer_idx, article_idx, is_cold_item
+                                               # n_hist_purchases(_window), activity_bucket,
+                                               # is_cold_user, is_cold_user_window
+pairs   = api.load_target_pairs("val")         # customer_idx, article_idx, is_cold_item(_window)
 users   = api.load_user_features("val")
 items   = api.load_item_features("val")
 seqs    = api.load_user_sequences("val")       # seq = last 50 article_idx, most recent LAST
@@ -53,6 +68,8 @@ cmap, amap = api.load_maps()                   # hashed IDs <-> integer indices 
 - Ground truth is deduplicated: buying 2 units of an item = one relevant pair.
 - Evaluation users = customers with ≥1 purchase in the target week (rows of `targets`).
 - Cold user: no purchase before the cutoff. Cold item: never sold before the cutoff.
+  The `*_window` variants (`is_cold_user_window`, `is_cold_item_window`) use only the
+  last `history_weeks`, i.e. what the retriever actually sees. Report both.
   `activity_bucket` (0 / 1-4 / 5-19 / 20+ past purchases) is for per-group results.
 - Counts are 0 without history; `days_since_*` is -1 when the event never happened.
 - `item_features.sales_hist` = sales in the `history_weeks` window, for popularity-based

@@ -33,6 +33,21 @@ def get_cutoff(split: str, cfg: dict | None = None) -> date:
     return cutoff_of(cfg or load_config(), split)
 
 
+def check_fit(train_split: str, eval_split: str, cfg: dict | None = None) -> None:
+    """Guard against training on data from the evaluated week or later.
+
+    Call it before using a model fitted on `train_split` to make inputs for
+    `eval_split`, e.g. check_fit("ranker_train", "ranker_train") for the retriever
+    that generates the reranker's training candidates. A retriever trained on
+    load_history("val") must NOT generate candidates for "ranker_train".
+    """
+    cfg = cfg or load_config()
+    t, e = cutoff_of(cfg, train_split), cutoff_of(cfg, eval_split)
+    if t > e:
+        raise ValueError(f"model trained on '{train_split}' (data < {t}) is used for '{eval_split}' "
+                         f"(target week starts {e}): its training data includes the evaluated week")
+
+
 # ---------- ID maps and static tables ----------
 
 def load_maps(variant=None, cfg=None) -> tuple[pl.DataFrame, pl.DataFrame]:
