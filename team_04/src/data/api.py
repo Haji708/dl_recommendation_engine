@@ -33,16 +33,22 @@ def get_cutoff(split: str, cfg: dict | None = None) -> date:
     return cutoff_of(cfg or load_config(), split)
 
 
-def check_fit(train_split: str, eval_split: str, cfg: dict | None = None) -> None:
+def check_fit(train_split: str, eval_split: str, cfg: dict | None = None, strict: bool = False) -> None:
     """Guard against training on data from the evaluated week or later.
 
-    Call it before using a model fitted on `train_split` to make inputs for
-    `eval_split`, e.g. check_fit("ranker_train", "ranker_train") for the retriever
-    that generates the reranker's training candidates. A retriever trained on
-    load_history("val") must NOT generate candidates for "ranker_train".
+    Retriever (trained on load_history(train_split)): strict=False, the same
+    split is allowed, e.g. check_fit("ranker_train", "ranker_train").
+    A retriever trained on load_history("val") must NOT generate candidates
+    for "ranker_train".
+
+    Reranker (fitted on the LABELS of train_split): strict=True, it may only be
+    evaluated on a strictly later split, e.g. check_fit("val", "test", strict=True).
     """
     cfg = cfg or load_config()
     t, e = cutoff_of(cfg, train_split), cutoff_of(cfg, eval_split)
+    if strict and t >= e:
+        raise ValueError(f"model fitted on the labels of '{train_split}' cannot be evaluated on "
+                         f"'{eval_split}': evaluate only on a strictly later split")
     if t > e:
         raise ValueError(f"model trained on '{train_split}' (data < {t}) is used for '{eval_split}' "
                          f"(target week starts {e}): its training data includes the evaluated week")
@@ -97,13 +103,14 @@ def load_history(split: str, variant=None, cfg=None, history_weeks="config", laz
 # ---------- ground truth ----------
 
 def load_targets(split: str, variant=None, cfg=None) -> pl.DataFrame:
-    """customer_idx, articles (list), n_items, n_cold_items, n_hist_purchases, activity_bucket, is_cold_user."""
+    """customer_idx, articles (list), n_items, n_cold_items, n_hist_purchases, n_hist_purchases_window,
+    activity_bucket, is_cold_user, is_cold_user_window. Rows = the evaluation users of the split."""
     _, P = _ctx(variant, cfg)
     return pl.read_parquet(P.split_dir(split) / "targets.parquet")
 
 
 def load_target_pairs(split: str, variant=None, cfg=None) -> pl.DataFrame:
-    """customer_idx, article_idx, is_cold_item (one row per relevant pair)."""
+    """customer_idx, article_idx, is_cold_item, is_cold_item_window (one row per relevant pair)."""
     _, P = _ctx(variant, cfg)
     return pl.read_parquet(P.split_dir(split) / "target_pairs.parquet")
 
@@ -126,7 +133,8 @@ def load_item_features(split: str, variant=None, cfg=None) -> pl.DataFrame:
 
 
 def load_user_sequences(split: str, variant=None, cfg=None) -> pl.DataFrame:
-    """customer_idx, seq (most recent LAST), seq_len. Missing user = empty sequence."""
+    """customer_idx, seq (most recent LAST), seq_len. Users without history have NO row:
+    left-join on customer_idx before pad_sequences so rows stay aligned."""
     _, P = _ctx(variant, cfg)
     return pl.read_parquet(P.feature_dir(split) / "user_seq.parquet")
 

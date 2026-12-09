@@ -288,6 +288,9 @@ def test_check_fit(built):
     api.check_fit("val", "test", cfg)
     with pytest.raises(ValueError):
         api.check_fit("val", "ranker_train", cfg)
+    api.check_fit("val", "test", cfg, strict=True)
+    with pytest.raises(ValueError):
+        api.check_fit("val", "val", cfg, strict=True)
 
 
 def test_pad_sequences():
