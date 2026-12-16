@@ -24,3 +24,18 @@ pipeline:       ## tests -> dev -> full -> eda, logged to data/logs/pipeline.log
 # ---------- tests ----------
 test:
 	$(PY) -m pytest -q
+
+# ---------- evaluation module ----------
+.PHONY: eval eval-dev
+
+eval-dev:       ## three baselines on the dev sample's val -> runs/eval/dev/val
+	$(PY) -m src.evaluation.evaluate --variant dev --split val --baseline popularity_1w
+	$(PY) -m src.evaluation.evaluate --variant dev --split val --baseline popularity_26w
+	$(PY) -m src.evaluation.evaluate --variant dev --split val --baseline recent
+	$(PY) -m src.evaluation.plots --variant dev
+
+eval:           ## three baselines on the full val -> runs/eval/full/val
+	$(PY) -m src.evaluation.evaluate --variant full --split val --baseline popularity_1w
+	$(PY) -m src.evaluation.evaluate --variant full --split val --baseline popularity_26w
+	$(PY) -m src.evaluation.evaluate --variant full --split val --baseline recent
+	$(PY) -m src.evaluation.plots --variant full
