@@ -27,3 +27,7 @@ team_04/checkpoints/**
 # OS / editors
 .DS_Store
 .idea/
+
+# EDA output of the dev sample (debugging only, never reported)
+team_04/report/**/*_dev.*
+team_04/runs/data/*_dev.json

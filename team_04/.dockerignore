@@ -1,0 +1,12 @@
+# Keep the Docker build context small: never send raw data, venvs or caches.
+.venv
+**/__pycache__
+.pytest_cache
+data/raw
+data/dev
+data/processed
+data/logs
+checkpoints
+notebooks
+report
+presentation
