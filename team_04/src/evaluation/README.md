@@ -33,7 +33,8 @@ Export with polars, from arrays `customer_idx`, `article_idx`, `score` of equal 
 ```python
 import polars as pl
 df = pl.DataFrame({"customer_idx": customer_idx, "article_idx": article_idx, "score": score})
-df = df.unique(["customer_idx", "article_idx"], keep="first", maintain_order=True)
+df = df.sort(["customer_idx", "score", "article_idx"], descending=[False, True, False], nulls_last=True)
+df = df.unique(["customer_idx", "article_idx"], keep="first", maintain_order=True)  # keeps the best score
 df = df.with_columns(pl.col("score").rank("ordinal", descending=True).over("customer_idx").alias("rank"))
 df.filter(pl.col("rank") <= 500).write_parquet("preds_val.parquet")  # reranker: <= 12
 ```

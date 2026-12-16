@@ -94,6 +94,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m src.evaluation.evaluate",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,  # "--con" must not stand in for --confirm-test
     )
     ap.add_argument("--variant", choices=VARIANTS, help="data to use (default: RECSYS_DATA, else dev)")
     ap.add_argument("--split", choices=["val", "test"], default="val", help="default: val")

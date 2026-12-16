@@ -446,6 +446,16 @@ def test_test_split_is_locked_before_any_read(source, tmp_path, capsys):
     assert data.calls == [] and reads == [] and list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("flag", ["--con", "--confirm", "--confirm-tes"])
+def test_abbreviated_flag_does_not_unlock_test(flag, tmp_path, capsys):
+    data, reads = EvalData(), []
+    with pytest.raises(SystemExit) as stop:
+        main(["--split", "test", flag, "--baseline", "recent"], data=data, read_table=reads.append, runs_dir=tmp_path)
+    assert stop.value.code != 0
+    assert flag in capsys.readouterr().err
+    assert data.calls == [] and reads == [] and list(tmp_path.iterdir()) == []
+
+
 def test_test_split_lock_from_the_command_line():
     # the real entry point: it must stop before src.data (and polars) is needed
     done = subprocess.run(
