@@ -1,6 +1,7 @@
 import torch, torch.nn as nn, torch.nn.functional as F
-
-
+from team_04.src.data import api
+import numpy as np
+import polars as pl
 class TwoTowerID(nn.Module):
     def __init__(self, n_customers, n_items, dim=64):
         super().__init__()
@@ -18,7 +19,8 @@ class TwoTower(nn.Module):
         self,
         n_customers,
         n_items,
-        item_feat_cardinalities, 
+        item_feat_cardinalities,
+        price_bucket_cardinality, 
         n_age_buckets,
         n_club_buckets,
         hist_emb_dim=16,
@@ -43,9 +45,9 @@ class TwoTower(nn.Module):
         self.register_buffer("item_offsets", item_offsets)
         self.item_id_emb = nn.Embedding(n_items, id_emb_dim)
         self.item_feat_emb = nn.Embedding(int(item_cards.sum().item()), item_feat_emb_dim)
-
+        self.item_price_emb = nn.Embedding(price_bucket_cardinality, item_feat_emb_dim)
         user_in_dim = id_emb_dim + hist_emb_dim + age_emb_dim + club_emb_dim
-        item_in_dim = id_emb_dim + len(item_cards) * item_feat_emb_dim
+        item_in_dim = id_emb_dim + (len(item_cards)+1) * item_feat_emb_dim #len(item_cards)+1 for the price_emb
 
         self.user_mlp = nn.Sequential(
             nn.Linear(user_in_dim, 128),
@@ -59,7 +61,7 @@ class TwoTower(nn.Module):
         )
         
         
-    def forward(self, c: dict[str, torch.Tensor], i: dict[str, torch.Tensor]): #c = dict(customer_id,age_bucket_id, club_id,hist_item_ids) ; i = dict(item_id, List[] feat_ids)
+    def forward(self, c: dict[str, torch.Tensor], i: dict[str, torch.Tensor]): #c = dict(customer_id,age_bucket_id, club_id,hist_item_ids) ; i = dict(item_id, List[] feat_ids,price_bucket)
         # --- User tower ---
         hist_ids = c["hist_item_ids"]              # (B, N), 0 = <PAD>
         h_vecs = self.customer_hist_emb(hist_ids)  # (B, N, hist_dim)
@@ -76,14 +78,14 @@ class TwoTower(nn.Module):
         item_id_vec = self.item_id_emb(i["item_id"])                # (B, id_emb_dim)
         feat_ids = i["feat_ids"] + self.item_offsets.unsqueeze(0)   # (B, n_item_feats)
         item_feat_vec = self.item_feat_emb(feat_ids).flatten(start_dim=1)  # (B, n_item_feats * item_feat_emb_dim)
-
-        item_emb = self.item_mlp(torch.cat([item_id_vec, item_feat_vec], dim=-1))  # (B, out_dim)
-
+        item_price_vec  = self.item_price_emb(i["price_bucket_id"])
+        item_emb = self.item_mlp(torch.cat([item_id_vec, item_feat_vec,item_price_vec], dim=-1))  # (B, out_dim)
+        
         return F.normalize(user_emb,dim=-1) , F.normalize(item_emb,dim=-1)
 
     
 
-    def in_batch_loss(self,cv, iv, customers, items, log_q, temp=0.1, use_correction=True):
+    def in_batch_loss(self,cv, iv, customers, items, temp=0.1,log_q=1, use_correction=False):
         logits = (cv @ iv.T) / temp
         if use_correction:
             logits = logits - log_q.to(items.device)[items][None, :]
@@ -97,3 +99,7 @@ class TwoTower(nn.Module):
         labels = torch.arange(len(items), device=items.device)
         acc = (logits.argmax(1) == labels).float().mean()
         return F.cross_entropy(logits, labels), acc
+
+
+
+
