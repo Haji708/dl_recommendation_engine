@@ -17,6 +17,7 @@ import pytest
 from src.evaluation.baselines import PopularityBaseline, RecentPurchaseBaseline, recent_items
 from src.evaluation.evaluate import main, to_predictions
 from src.evaluation.metrics import map_at_k, ndcg_at_k, recall_at_k
+from src.evaluation.plots import main as plots_main
 from src.evaluation.slices import item_slices, user_slices
 
 
@@ -562,3 +563,90 @@ def test_bad_flag_combinations(argv, tmp_path):
         main(argv, data=data, runs_dir=tmp_path)
     assert stop.value.code == 2
     assert data.calls == []
+
+
+# ---------- tables and figure ----------
+
+
+def make_runs(runs_dir, variant="full"):
+    """Run logs written by evaluate itself, so they have its exact schema."""
+    for baseline in ("recent", "popularity_1w"):
+        main(["--variant", variant, "--baseline", baseline], data=EvalData(), runs_dir=runs_dir)
+
+
+def plot(tmp_path, *extra):
+    return plots_main(["--runs-dir", str(tmp_path / "runs"), "--report-dir", str(tmp_path / "report"), *extra])
+
+
+def test_plots_full_outputs(tmp_path):
+    make_runs(tmp_path / "runs")
+    tex, md, png = plot(tmp_path, "--variant", "full")
+    assert [p.relative_to(tmp_path / "report").as_posix() for p in (tex, md, png)] == [
+        "tables/eval_results.tex",
+        "tables/eval_results.md",
+        "figures/eval_cold_start.png",
+    ]
+    assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    text = tex.read_text(encoding="utf-8")
+    assert r"\label{tab:eval_results}" in text
+    assert r"popularity\_1w & val & 0.62500" in text
+    assert text.index(r"popularity\_1w") < text.index("recent &")
+    assert "| popularity_1w | val | rerank | 2 | 0.62500 |" in md.read_text(encoding="utf-8")
+
+
+def test_plots_never_show_latency(tmp_path):
+    make_runs(tmp_path / "runs")
+    log = tmp_path / "runs" / "full" / "val" / "recent.json"
+    record = read(log)
+    record["latency_p95_ms"] = record["overall"]["latency_p95_ms"] = 12.0
+    log.write_text(json.dumps(record), encoding="utf-8")
+    tex, md, _ = plot(tmp_path)
+    for path in (tex, md):
+        assert "latency" not in path.read_text(encoding="utf-8").lower()
+
+
+def test_plots_dev_does_not_overwrite_full(tmp_path):
+    make_runs(tmp_path / "runs", "full")
+    make_runs(tmp_path / "runs", "dev")
+    full = plot(tmp_path, "--variant", "full")
+    before = [p.read_bytes() for p in full]
+    dev = plot(tmp_path, "--variant", "dev")
+    assert [p.name for p in dev] == ["eval_results_dev.tex", "eval_results_dev.md", "eval_cold_start_dev.png"]
+    assert [p.read_bytes() for p in full] == before
+    assert "DEV SAMPLE" in dev[0].read_text(encoding="utf-8")
+
+
+def test_plots_read_val_and_test(tmp_path):
+    runs = tmp_path / "runs"
+    make_runs(runs)
+    main(["--variant", "full", "--split", "test", "--confirm-test", "--baseline", "recent"],
+         data=EvalData(), runs_dir=runs)
+    assert "recent & test" in plot(tmp_path)[0].read_text(encoding="utf-8")
+    only_val = plot(tmp_path, "--split", "val")[0].read_text(encoding="utf-8")
+    assert "recent & val" in only_val and "& test" not in only_val
+
+
+@pytest.mark.parametrize("make_folder", [False, True], ids=["missing", "empty"])
+def test_plots_without_runs_fail_loudly(make_folder, tmp_path, capsys):
+    if make_folder:
+        (tmp_path / "runs" / "full" / "val").mkdir(parents=True)
+    with pytest.raises(SystemExit) as stop:
+        plot(tmp_path)
+    assert stop.value.code == 2
+    assert "no run logs" in capsys.readouterr().err
+    assert not (tmp_path / "report").exists()
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [({"n_users": 3}, "differ in n_users"), ({"data_variant": "dev"}, "holds a dev/val run")],
+)
+def test_plots_reject_runs_that_do_not_belong_together(change, message, tmp_path, capsys):
+    make_runs(tmp_path / "runs")
+    log = tmp_path / "runs" / "full" / "val" / "recent.json"
+    log.write_text(json.dumps({**read(log), **change}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        plot(tmp_path)
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "report").exists()
