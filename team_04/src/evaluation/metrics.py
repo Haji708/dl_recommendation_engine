@@ -24,7 +24,7 @@ Predictions = Mapping[int, Sequence[int]]
 GroundTruth = Mapping[int, Iterable[int]]
 
 
-def _top_k(items: Sequence[int], k: int) -> list[int]:
+def top_k(items: Sequence[int], k: int) -> list[int]:
     """First k distinct non-padding items, in their original rank order."""
     seen: set[int] = set()
     out: list[int] = []
@@ -50,7 +50,7 @@ def _mean_over_users(
     for user, items in ground_truth.items():
         relevant = set(items) - {PAD}
         if relevant:
-            scores.append(score(_top_k(predictions.get(user, ()), k), relevant, k))
+            scores.append(score(top_k(predictions.get(user, ()), k), relevant, k))
     if not scores:
         raise ValueError("ground_truth has no user with a relevant item")
     return math.fsum(scores) / len(scores)
