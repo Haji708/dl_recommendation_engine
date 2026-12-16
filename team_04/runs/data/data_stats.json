@@ -1,0 +1,54 @@
+{
+  "variant": "full",
+  "n_transactions": 31788324,
+  "n_transactions_raw": 31788324,
+  "n_customers_total": 1371980,
+  "n_articles_total": 105542,
+  "n_customers_with_tx": 1362281,
+  "n_articles_with_tx": 104547,
+  "date_min": "2018-09-20",
+  "date_max": "2020-09-22",
+  "top1pct_items_share_of_purchases": 0.1862,
+  "median_purchases_per_customer": 9.0,
+  "splits": [
+    {
+      "split": "ranker_train",
+      "target_week": "2020-09-02 .. 2020-09-09 (excl.)",
+      "history_tx": 8036885,
+      "history_users": 738405,
+      "history_items": 50404,
+      "target_customers": 75822,
+      "target_pairs": 238074,
+      "cold_users_pct": 7.54,
+      "cold_item_pairs_pct": 5.41,
+      "cold_users_window_pct": 16.71,
+      "repurchase_pct": 3.86
+    },
+    {
+      "split": "val",
+      "target_week": "2020-09-09 .. 2020-09-16 (excl.)",
+      "history_tx": 8001751,
+      "history_users": 737960,
+      "history_items": 50641,
+      "target_customers": 72019,
+      "target_pairs": 227910,
+      "cold_users_pct": 7.49,
+      "cold_item_pairs_pct": 5.0,
+      "cold_users_window_pct": 16.79,
+      "repurchase_pct": 3.93
+    },
+    {
+      "split": "test",
+      "target_week": "2020-09-16 .. 2020-09-23 (excl.)",
+      "history_tx": 8051124,
+      "history_users": 740531,
+      "history_items": 50978,
+      "target_customers": 68984,
+      "target_pairs": 213728,
+      "cold_users_pct": 8.08,
+      "cold_item_pairs_pct": 3.9,
+      "cold_users_window_pct": 17.38,
+      "repurchase_pct": 3.95
+    }
+  ]
+}

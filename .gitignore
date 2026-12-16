@@ -1,18 +1,29 @@
-# Build and Release Folders
-bin-debug/
-bin-release/
-[Oo]bj/
-[Bb]in/
-data/
-# Other files and folders
-.settings/
-.data/
-# Executables
-*.swf
-*.air
-*.ipa
-*.apk
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
 
-# Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
-# should NOT be excluded as they contain compiler settings and other important
-# information for Eclipse / Flash Builder.
+# Secrets
+.env
+kaggle.json
+
+# Data: never commit (download with `make data-download`, rebuild with `make data`)
+team_04/data/**
+!team_04/data/**/
+!team_04/data/**/.gitkeep
+*.kaggle-partial
+
+# Model artifacts
+team_04/checkpoints/**
+!team_04/checkpoints/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.faiss
+
+# OS / editors
+.DS_Store
+.idea/

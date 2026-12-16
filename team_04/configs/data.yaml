@@ -1,0 +1,58 @@
+# Data module config. All paths are relative to team_04/.
+seed: 42
+
+paths:
+  raw: data/raw          # the three Kaggle CSVs
+  out_full: data         # full pipeline writes data/{interim,processed,features}
+  out_dev: data/dev      # dev sample writes data/dev/{interim,processed,features}
+
+# Dev sample: keep customers with customer_idx % dev_sample_every == 0 (20 -> 5%).
+# customer_idx comes from the sorted hashed IDs, so this is a deterministic
+# pseudo-random sample, identical on every machine.
+dev_sample_every: 20
+
+# Evaluation splits: name -> first day of the 7-day target window (the cutoff).
+# Everything used for a split (history, features, sequences) is strictly < cutoff.
+# Weeks run Wednesday -> Tuesday; the data ends on Tuesday 2020-09-22.
+splits:
+  ranker_train: 2020-09-02   # labels to train the reranker
+  val: 2020-09-09            # all tuning happens here
+  test: 2020-09-16           # touch ONCE, for the final numbers
+
+# Feature-only cutoffs (no targets): features "as of" a date, e.g. for the demo.
+feature_cutoffs:
+  serve: 2020-09-23
+
+target_days: 7
+
+# Retriever training window: load_history() returns only the last N weeks
+# before the cutoff. null = all history. User/item statistics always use
+# the full history before the cutoff.
+history_weeks: 26
+
+# Length of the per-user purchase sequence (most recent last).
+seq_len: 50
+
+# Purchases before the cutoff -> activity bucket: 0 / 1-4 / 5-19 / 20+
+activity_edges: [1, 5, 20]
+
+# Age buckets (code 0 = unknown age): <25, 25-34, 35-44, 45-54, 55+
+age_edges: [25, 35, 45, 55]
+
+# Categorical columns encoded to dense integer codes (0 = unknown/padding).
+article_cat_cols:
+  - product_type_no
+  - product_group_name
+  - graphical_appearance_no
+  - colour_group_code
+  - perceived_colour_value_id
+  - perceived_colour_master_id
+  - department_no
+  - index_code
+  - index_group_no
+  - section_no
+  - garment_group_no
+
+customer_cat_cols:
+  - club_member_status
+  - fashion_news_frequency
