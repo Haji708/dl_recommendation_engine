@@ -1,0 +1,63 @@
+# Ranking module config. All paths are relative to team_04/.
+seed: 42
+
+paths:
+  checkpoints: checkpoints/ranking
+  runs_full: runs/ranking/full
+  runs_dev: runs/ranking/dev
+  candidates_full: data/candidates
+  candidates_dev: data/dev/candidates
+  predictions_full: data/predictions/ranking
+  predictions_dev: data/dev/predictions/ranking
+
+protocol:
+  train_split: ranker_train
+  eval_split: val
+  top_k_output: 12               # reranker always exports top-12 per user
+  max_candidates_train: 100      # candidates per user kept for reranker training
+  max_candidates_eval: 100       # candidates per user scored at eval (up to 500)
+  max_negatives_per_user: null   # null = keep all retrieved negatives; int = downsample per user
+  drop_zero_positive_groups: true
+
+# Leakage-free fallback candidate generator (used when external retrieval Parquet is absent).
+fallback_candidates:
+  top_k: 100
+  recent_k: 30
+  fav_group_k: 40
+  popular_k: 100
+
+features:
+  # "config" inherits history_weeks (26) from configs/data.yaml; null = all history < cutoff.
+  history_weeks: config
+  seq_len: 50
+  price_eps: 1.0e-5
+
+lightgbm:
+  objective: lambdarank
+  metric: ndcg
+  eval_at: [12]
+  learning_rate: 0.05
+  num_leaves: 63
+  min_child_samples: 50
+  subsample: 0.8
+  subsample_freq: 1
+  colsample_bytree: 0.8
+  reg_alpha: 0.1
+  reg_lambda: 1.0
+  n_estimators: 1000
+  early_stopping_rounds: 50
+
+neural:
+  architecture: din_dcnv2
+  loss: listnet                  # listnet or bce
+  item_emb_dim: 32
+  cat_emb_dim: 8
+  cross_layers: 2
+  hidden_dims: [128, 64]
+  dropout: 0.2
+  users_per_batch: 64
+  batch_size: 2048
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  epochs: 10
+  patience: 3
