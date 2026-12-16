@@ -8,3 +8,7 @@ matplotlib==3.11.2
 pytest==9.2.0
 kaggle==2.2.5
 six==1.17.0
+
+# Serving (API + demo)
+fastapi==0.168.1
+uvicorn==0.54.0

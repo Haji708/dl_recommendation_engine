@@ -33,3 +33,16 @@ Split protocol, loaders and column conventions: [src/data/README.md](src/data/RE
 ```bash
 make test
 ```
+
+## Demo and API
+
+The API and demo page currently return a **placeholder item list**; the trained models are not connected yet.
+
+```bash
+docker build -t recommender .
+docker run -p 8000:8000 recommender
+```
+
+Without Docker: `uvicorn src.serving.main:app --reload`
+
+Demo: http://127.0.0.1:8000 · API docs: http://127.0.0.1:8000/docs
