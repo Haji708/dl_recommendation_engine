@@ -1,16 +1,21 @@
-"""Metrics, baselines and slices against values worked out by hand.
+"""Metrics, baselines, slices and the CLI against values worked out by hand.
 
 No data and no polars needed.
 Run: python -m pytest tests/test_eval.py -v
 """
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from datetime import date, timedelta
 from math import log2
+from pathlib import Path
 
 import pytest
 
 from src.evaluation.baselines import PopularityBaseline, RecentPurchaseBaseline, recent_items
+from src.evaluation.evaluate import main, to_predictions
 from src.evaluation.metrics import map_at_k, ndcg_at_k, recall_at_k
 from src.evaluation.slices import item_slices, user_slices
 
@@ -329,3 +334,231 @@ def test_item_slices_cut_off_and_empty_group():
     out = item_slices({1: [0, 4, 4, 5]}, pairs, ks=(1, 2))
     assert out["is_cold_item"]["false"] == {"n": 1, "hits@1": 0, "recall@1": 0.0, "hits@2": 1, "recall@2": 1.0}
     assert out["is_cold_item"]["true"] == {"n": 0, "hits@1": 0, "recall@1": None, "hits@2": 0, "recall@2": None}
+
+
+# ---------- prediction tables ----------
+
+
+def rows(*triples):
+    """A prediction table from (customer_idx, article_idx, rank) triples."""
+    users, articles, ranks = zip(*triples)
+    return {"customer_idx": list(users), "article_idx": list(articles), "rank": list(ranks)}
+
+
+def test_predictions_are_ordered_by_rank():
+    table = rows((1, 30, 3), (2, 5, 1), (1, 10, 1), (1, 20, 2))
+    assert to_predictions(table, [1, 2]) == {1: [10, 20, 30], 2: [5]}
+
+
+def test_predictions_keep_missing_users_with_a_warning():
+    with pytest.warns(UserWarning, match="2 of 3 target users"):
+        preds = to_predictions(rows((1, 10, 1), (99, 10, 1)), [1, 2, 3])
+    assert preds == {1: [10], 2: [], 3: []}
+
+
+def test_predictions_drop_padding_and_repeats():
+    table = rows((1, 0, 1), (1, 10, 4), (1, 20, 3), (1, 10, 2), (0, 7, 1))
+    with pytest.warns(UserWarning) as caught:
+        preds = to_predictions(table, [1])
+    assert preds == {1: [10, 20]}
+    assert [str(w.message) for w in caught] == [
+        "dropped 2 row(s) with id 0",
+        "dropped 1 repeated (customer_idx, article_idx) row(s)",
+    ]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        {"customer_idx": [1], "article_idx": [10]},
+        rows((1, 10, 0)),
+        rows((1, -10, 1)),
+        rows((1, 10.0, 1)),
+        rows((1, None, 1)),
+        rows((True, 10, 1)),
+        rows((1, 10, True)),
+        rows((1, 10, 1), (1, 20, 1)),
+    ],
+    ids=["no-rank-column", "rank-0", "negative-id", "float", "null", "bool-user", "bool-rank", "tied-rank"],
+)
+def test_predictions_reject_bad_tables(table):
+    with pytest.raises(ValueError):
+        to_predictions(table, [1])
+
+
+# ---------- command line and run log ----------
+
+
+class EvalData:
+    """src.data.api for two users; records every call."""
+
+    def __init__(self):
+        self.calls = []
+
+    def _record(self, name, split, variant):
+        self.calls.append((name, split, variant))
+
+    def load_targets(self, split, variant=None):
+        self._record("targets", split, variant)
+        return {
+            "customer_idx": [1, 2],
+            "articles": [[10], [20, 30]],
+            "activity_bucket": ["0", "1-4"],
+            "is_cold_user": [True, False],
+            "is_cold_user_window": [True, False],
+        }
+
+    def load_target_pairs(self, split, variant=None):
+        self._record("pairs", split, variant)
+        return {
+            "customer_idx": [1, 2, 2],
+            "article_idx": [10, 20, 30],
+            "is_cold_item": [False, False, True],
+            "is_cold_item_window": [False, False, True],
+        }
+
+    def load_item_features(self, split, variant=None):
+        self._record("items", split, variant)
+        return {"article_idx": [10, 20, 40], "sales_1w": [5, 3, 1], "sales_hist": [5, 3, 1]}
+
+    def load_user_sequences(self, split, variant=None):
+        self._record("sequences", split, variant)
+        return {"customer_idx": [2], "seq": [[30]]}
+
+
+@pytest.fixture(autouse=True)
+def no_data_env(monkeypatch):
+    monkeypatch.delenv("RECSYS_DATA", raising=False)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("source", [["--baseline", "popularity_1w"], ["--preds", "p.parquet", "--model", "m"]])
+def test_test_split_is_locked_before_any_read(source, tmp_path, capsys):
+    data, reads = EvalData(), []
+    with pytest.raises(SystemExit) as stop:
+        main(["--split", "test", *source], data=data, read_table=reads.append, runs_dir=tmp_path)
+    assert stop.value.code != 0
+    assert "--confirm-test" in capsys.readouterr().err
+    assert data.calls == [] and reads == [] and list(tmp_path.iterdir()) == []
+
+
+def test_test_split_lock_from_the_command_line():
+    # the real entry point: it must stop before src.data (and polars) is needed
+    done = subprocess.run(
+        [sys.executable, "-m", "src.evaluation.evaluate", "--split", "test", "--baseline", "recent"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 2
+    assert "REFUSED" in done.stderr
+
+
+def test_test_split_runs_with_the_flag(tmp_path):
+    data = EvalData()
+    path = main(["--split", "test", "--confirm-test", "--baseline", "popularity_1w"], data=data, runs_dir=tmp_path)
+    assert path == tmp_path / "dev" / "test" / "popularity_1w.json"
+    assert {call[1:] for call in data.calls} == {("test", "dev")}
+
+
+def test_run_log_schema_and_values(tmp_path):
+    path = main(["--baseline", "popularity_1w"], data=EvalData(), runs_dir=tmp_path)
+    log = read(path)
+    assert set(log) == {
+        "model_name", "stage", "split", "data_variant", "seed", "timestamp_utc",
+        "n_users", "n_target_pairs", "overall", "slices", "item_slices", "notes",
+    }
+    assert "latency" not in path.read_text(encoding="utf-8")
+    assert (log["n_users"], log["n_target_pairs"], log["seed"]) == (2, 3, 42)
+    # user 1: 10 at rank 1, AP 1. user 2: 20 at rank 2 of [10, 20, 40], AP (1/2)/2
+    assert log["overall"]["map@12"] == pytest.approx(0.625)
+    assert log["overall"]["recall@12"] == pytest.approx(0.75)
+    assert log["slices"]["is_cold_user"]["true"]["n"] == 1
+    assert log["item_slices"]["is_cold_item"]["true"]["recall@12"] == 0.0
+
+
+def test_dev_and_full_runs_are_kept_apart(tmp_path, monkeypatch):
+    base = ["--baseline", "recent"]
+    dev = main(base, data=EvalData(), runs_dir=tmp_path)
+    full = main([*base, "--variant", "full"], data=EvalData(), runs_dir=tmp_path)
+    assert dev == tmp_path / "dev" / "val" / "recent.json"
+    assert full == tmp_path / "full" / "val" / "recent.json"
+    assert (read(dev)["data_variant"], read(full)["data_variant"]) == ("dev", "full")
+
+    monkeypatch.setenv("RECSYS_DATA", "full")
+    data = EvalData()
+    assert main(base, data=data, runs_dir=tmp_path) == full
+    assert {call[2] for call in data.calls} == {"full"}
+
+
+def test_invalid_recsys_data_is_rejected(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RECSYS_DATA", "prod")
+    data = EvalData()
+    with pytest.raises(SystemExit):
+        main(["--baseline", "recent", "--variant", "dev"], data=data, runs_dir=tmp_path)
+    assert "RECSYS_DATA" in capsys.readouterr().err
+    assert data.calls == []
+
+
+def test_prediction_file_run(tmp_path, capsys):
+    table = rows((1, 99, 2), (1, 10, 1))
+    path = main(
+        ["--preds-path", "cands.parquet", "--model-name", "two_tower", "--stage", "retrieval"],
+        data=EvalData(),
+        read_table=lambda _: table,
+        runs_dir=tmp_path,
+    )
+    log = read(path)
+    assert path.name == "two_tower.json"
+    assert log["overall"]["map@12"] == pytest.approx(0.5)  # user 2 has no rows and scores 0
+    assert {"recall@12", "recall@100", "recall@500"} <= set(log["overall"])
+    assert "recall@100" in log["slices"]["activity_bucket"]["1-4"]
+    assert "hits@500" in log["item_slices"]["is_cold_item"]["false"]
+    assert any("1 of 2 target users" in note for note in log["notes"])
+    assert "warning" in capsys.readouterr().err
+
+
+def test_bad_prediction_file_writes_nothing(tmp_path):
+    with pytest.raises(SystemExit):
+        main(["--preds", "p.parquet", "--model", "m"], data=EvalData(),
+             read_table=lambda _: rows((1, 10, 0)), runs_dir=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pop_weeks_is_part_of_the_default_name(tmp_path):
+    class Data(EvalData):
+        def load_history(self, split, variant=None, history_weeks="config"):
+            return history((1, 10, 1))
+
+        def get_cutoff(self, split):
+            return CUTOFF
+
+    path = main(["--baseline", "popularity_1w", "--pop-weeks", "2"], data=Data(), runs_dir=tmp_path)
+    assert path.name == "popularity_last2w.json"
+    assert "pop_weeks: 2" in read(path)["notes"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["--baseline", "recent", "--preds", "p.parquet"],
+        ["--preds", "p.parquet"],
+        ["--baseline", "recent", "--stage", "retrieval"],
+        ["--baseline", "recent", "--k", "100"],
+        ["--baseline", "recent", "--k", "0"],
+        ["--baseline", "popularity_26w", "--pop-weeks", "2"],
+        ["--preds", "p.parquet", "--model", "m", "--pop-weeks", "2"],
+        ["--preds", "p.parquet", "--model", "../m"],
+        ["--split", "ranker_train", "--baseline", "recent"],
+    ],
+)
+def test_bad_flag_combinations(argv, tmp_path):
+    data = EvalData()
+    with pytest.raises(SystemExit) as stop:
+        main(argv, data=data, runs_dir=tmp_path)
+    assert stop.value.code == 2
+    assert data.calls == []
