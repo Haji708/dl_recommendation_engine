@@ -26,6 +26,7 @@ from .io import (
     normalize_candidates,
     rank_predictions,
 )
+from .lgbm_ranker import DEFAULT_LGBM_PARAMS, SUPPORTED_OBJECTIVES, LightGBMReranker
 
 __all__ = [
     "DEFAULT_CONFIG",
@@ -53,4 +54,7 @@ __all__ = [
     "attach_labels",
     "prepare_training_frame",
     "query_group_sizes",
+    "DEFAULT_LGBM_PARAMS",
+    "SUPPORTED_OBJECTIVES",
+    "LightGBMReranker",
 ]
