@@ -33,6 +33,7 @@ Export with polars, from arrays `customer_idx`, `article_idx`, `score` of equal 
 ```python
 import polars as pl
 df = pl.DataFrame({"customer_idx": customer_idx, "article_idx": article_idx, "score": score})
+df = df.with_columns(pl.col("score").fill_nan(None))  # NaN would otherwise rank first
 df = df.sort(["customer_idx", "score", "article_idx"], descending=[False, True, False], nulls_last=True)
 df = df.unique(["customer_idx", "article_idx"], keep="first", maintain_order=True)  # keeps the best score
 df = df.with_columns(pl.col("score").rank("ordinal", descending=True).over("customer_idx").alias("rank"))
@@ -77,9 +78,11 @@ holds at most 8 of them.
 
 `make eval-dev` and `make eval` run the three baselines on `val` and then the plots.
 
-## Known limitations (fix before full runs)
+## Known limitations
 
-- `to_predictions` works row by row in Python. 500 candidates for every `val` user is about
-  36 million rows: expect it to be slow and to need several GB of RAM. Group in polars first.
+- A retrieval file (500 candidates for every `val` user) is about 36 million rows. It is
+  converted in chunks (measured: 20 million synthetic rows in 5 s with a 2 GB peak), but the
+  full size has not been run.
+- Rows with a null or `NaN` score are left out by the export snippet above.
 - `--pop-weeks` (`n_weeks`) turns the history into Python lists, which is likely slow for long
   windows. Aggregate in polars instead.

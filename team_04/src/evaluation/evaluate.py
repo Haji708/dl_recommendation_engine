@@ -34,31 +34,32 @@ VARIANTS = ("dev", "full")
 BASELINES = ("popularity_1w", "popularity_26w", "recent")
 PRED_COLUMNS = ("customer_idx", "article_idx", "rank")
 TOP = 12  # cutoff of the headline metrics and length of the baseline lists
+BUCKETS = 16  # user buckets for converting a polars prediction table
 DEFAULT_KS = {"rerank": [TOP], "retrieval": [100, 500]}
 
 
-def to_predictions(table, users: Iterable[int]) -> dict[int, list[int]]:
-    """{user: [article_idx, ...] by rank} for exactly the given users.
+def _check_row(user: int, article: int, rank: int) -> None:
+    if user < 0 or article < 0:
+        raise ValueError(f"negative id: customer_idx={user}, article_idx={article}")
+    if rank < 1:
+        raise ValueError(f"rank is 1-based, got {rank} for customer_idx={user}")
 
-    Raises ValueError on a broken table. Warns about padding rows, repeated
-    (customer_idx, article_idx) pairs (the best rank is kept) and users without
-    predictions (they keep an empty list). Rows of other users are ignored.
-    """
-    missing = [name for name in PRED_COLUMNS if not has_column(table, name)]
-    if missing:
-        raise ValueError(f"predictions lack the column(s) {missing}")
+
+def _integer_error(name: str) -> ValueError:
+    return ValueError(f"predictions column {name!r} must hold integers without nulls")
+
+
+def _rank_rows(table, users: list[int]) -> tuple[dict[int, list[int]], int, int]:
+    """(predictions, padding rows, repeated rows) from column dicts or row dicts."""
     columns = [column(table, name) for name in PRED_COLUMNS]
     for name, values in zip(PRED_COLUMNS, columns):
         if any(isinstance(v, bool) or not isinstance(v, numbers.Integral) for v in values):
-            raise ValueError(f"predictions column {name!r} must hold integers without nulls")
+            raise _integer_error(name)
 
     best: dict[tuple[int, int], int] = {}
     padding = repeated = 0
     for user, article, rank in zip(*columns):
-        if user < 0 or article < 0:
-            raise ValueError(f"negative id: customer_idx={user}, article_idx={article}")
-        if rank < 1:
-            raise ValueError(f"rank is 1-based, got {rank} for customer_idx={user}")
+        _check_row(user, article, rank)
         if user == PAD or article == PAD:
             padding += 1
             continue
@@ -72,11 +73,69 @@ def to_predictions(table, users: Iterable[int]) -> dict[int, list[int]]:
             raise ValueError(f"customer_idx={user} has two articles with rank {rank}")
 
     predictions = {}
-    without = 0
     for user in users:
         by_rank = ranked.get(user, {})
-        without += not by_rank
         predictions[user] = [by_rank[rank] for rank in sorted(by_rank)]
+    return predictions, padding, repeated
+
+
+def _rank_frame(table, users: list[int]) -> tuple[dict[int, list[int]], int, int]:
+    """The same as _rank_rows for a polars DataFrame, one bucket of users at a time.
+
+    Retrieval files have tens of millions of rows: the buckets keep the peak memory low.
+    """
+    import polars as pl
+
+    table = table.select(PRED_COLUMNS)
+    for name, dtype in table.schema.items():
+        if table.height and (not dtype.is_integer() or table[name].null_count()):
+            raise _integer_error(name)
+
+    predictions: dict[int, list[int]] = {user: [] for user in users}
+    if not table.height:
+        return predictions, 0, 0
+    user, article, rank = (pl.col(name) for name in PRED_COLUMNS)
+    broken = table.filter((user < 0) | (article < 0) | (rank < 1))
+    if broken.height:
+        _check_row(*broken.row(0))
+
+    padding = repeated = 0
+    ties: list[tuple[int, int]] = []  # (customer_idx, rank) used by two articles
+    for bucket in range(BUCKETS):
+        part = table.filter(user % BUCKETS == bucket)
+        rows_before = part.height
+        part = part.filter((user != PAD) & (article != PAD))
+        padding += rows_before - part.height
+        best = part.group_by("customer_idx", "article_idx").agg(rank.min())
+        repeated += part.height - best.height
+        tied = best.group_by("customer_idx", "rank").len().filter(pl.col("len") > 1)
+        if tied.height:
+            ties.append(tied.sort("customer_idx", "rank").select("customer_idx", "rank").row(0))
+            continue
+        lists = best.sort("customer_idx", "rank").group_by("customer_idx", maintain_order=True).agg(article)
+        for owner, articles in zip(lists["customer_idx"].to_list(), lists["article_idx"].to_list()):
+            if owner in predictions:
+                predictions[owner] = articles
+
+    if ties:
+        owner, tied_rank = min(ties)
+        raise ValueError(f"customer_idx={owner} has two articles with rank {tied_rank}")
+    return predictions, padding, repeated
+
+
+def to_predictions(table, users: Iterable[int]) -> dict[int, list[int]]:
+    """{user: [article_idx, ...] by rank} for exactly the given users.
+
+    Raises ValueError on a broken table. Warns about padding rows, repeated
+    (customer_idx, article_idx) pairs (the best rank is kept) and users without
+    predictions (they keep an empty list). Rows of other users are ignored.
+    """
+    missing = [name for name in PRED_COLUMNS if not has_column(table, name)]
+    if missing:
+        raise ValueError(f"predictions lack the column(s) {missing}")
+    is_frame = hasattr(table, "lazy")  # a polars DataFrame
+    predictions, padding, repeated = (_rank_frame if is_frame else _rank_rows)(table, list(users))
+    without = sum(not articles for articles in predictions.values())
 
     if padding:
         warnings.warn(f"dropped {padding} row(s) with id {PAD}", stacklevel=2)

@@ -112,6 +112,13 @@ class RecentPurchaseBaseline:
         """
         if self.popularity.ranked is None:
             raise RuntimeError("fit the popularity baseline first")
+        users = list(users)
+        if hasattr(sequences, "lazy"):  # polars: convert only the wanted users' sequences
+            import polars as pl
+
+            dtype = sequences.schema["customer_idx"]
+            wanted = pl.DataFrame({"customer_idx": users}, schema={"customer_idx": dtype})
+            sequences = sequences.join(wanted, on="customer_idx", how="semi")
         seqs = dict(zip(column(sequences, "customer_idx"), column(sequences, "seq")))
         out = {}
         for user in users:

@@ -6,8 +6,10 @@ Run: python -m pytest tests/test_eval.py -v
 from __future__ import annotations
 
 import json
+import random
 import subprocess
 import sys
+import warnings
 from datetime import date, timedelta
 from math import log2
 from pathlib import Path
@@ -385,6 +387,81 @@ def test_predictions_drop_padding_and_repeats():
 def test_predictions_reject_bad_tables(table):
     with pytest.raises(ValueError):
         to_predictions(table, [1])
+
+
+# ---------- polars path: the same results as the loop over columns ----------
+
+
+def outcome(table, users):
+    """(result or error message, warning messages) of to_predictions."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            result = to_predictions(table, users)
+        except ValueError as error:
+            result = str(error)
+    return result, [str(w.message) for w in caught]
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_polars_predictions_match_the_loop(seed):
+    pl = pytest.importorskip("polars")
+    rng = random.Random(seed)
+    triples = []
+    for user in range(0, 60):  # user 0 is padding; more users than buckets
+        for rank in rng.sample(range(1, 40), rng.randint(0, 15)):
+            triples.append((user, rng.randint(0, 25), rank))  # article 0 and repeats occur
+    rng.shuffle(triples)
+    table = rows(*triples)
+    users = rng.sample(range(1, 80), 50)  # some without rows, some rows without a target
+    expected = outcome(table, users)
+    assert outcome(pl.DataFrame(table), users) == expected
+    assert list(expected[0]) == users
+    assert len(expected[1]) == 3  # padding, repeats and missing users were all exercised
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        {"customer_idx": [1], "article_idx": [10]},
+        rows((1, 10, 0)),
+        rows((2, 10, 1), (1, -10, 1), (3, 10, 0)),
+        rows((1, 10.0, 1)),
+        rows((1, None, 1)),
+        rows((True, 10, 1)),
+        rows((1, 10, True)),
+        rows((1, 10, 1), (1, 20, 1)),
+        rows((17, 10, 1), (17, 20, 1), (2, 10, 3), (2, 20, 3)),
+    ],
+    ids=["no-rank", "rank-0", "negative-id", "float", "null", "bool-user", "bool-rank", "tie", "two-ties"],
+)
+def test_polars_predictions_reject_the_same_tables(table):
+    pl = pytest.importorskip("polars")
+    result, _ = outcome(pl.DataFrame(table), [1])
+    assert isinstance(result, str)
+    if len(table.get("customer_idx", [])) < 4:  # with two ties each path may name its own
+        assert result == outcome(table, [1])[0]
+    else:
+        assert result == "customer_idx=2 has two articles with rank 3"
+
+
+def test_polars_empty_predictions():
+    pl = pytest.importorskip("polars")
+    with pytest.warns(UserWarning, match="2 of 2 target users"):
+        assert to_predictions(pl.DataFrame({"customer_idx": [], "article_idx": [], "rank": []}), [1, 2]) == {
+            1: [],
+            2: [],
+        }
+
+
+def test_recent_accepts_polars_sequences():
+    pl = pytest.importorskip("polars")
+    table = {"customer_idx": [1, 2, 3], "seq": [[10, 11], [12], [13]]}
+    frame = pl.DataFrame(table, schema={"customer_idx": pl.UInt32, "seq": pl.List(pl.UInt32)})
+    model = RecentPurchaseBaseline(popular(20, 30))
+    users = [3, 1, 4]  # 2 is not asked for, 4 has no row
+    expected = model.predict(users, table, n=3)
+    assert model.predict(iter(users), frame, n=3) == expected == {3: [13, 20, 30], 1: [11, 10, 20], 4: [20, 30]}
 
 
 # ---------- command line and run log ----------
