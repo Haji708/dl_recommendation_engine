@@ -41,7 +41,10 @@ eval:           ## three baselines on the full val -> runs/eval/full/val
 	$(PY) -m src.evaluation.plots --variant full
 
 # ---------- serving module ----------
-.PHONY: serve-export
+.PHONY: serve-export latency
 
 serve-export:   ## API files -> artifacts/serving (two-tower too if checkpoints/best_twotower.pt exists)
 	$(PY) -m src.serving.export --variant full
+
+latency:        ## p50/p95/p99, memory, size -> runs/serving/latency.json, report/tables/serving_latency.*
+	$(PY) scripts/latency.py
