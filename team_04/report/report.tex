@@ -178,14 +178,116 @@ recent-purchase baselines next to every neural model.
 % ---------------------------------------------------------------------------------------------
 \section{Method}
 \label{sec:method}
-\todo{Part 2: task, two-tower retriever, rerankers, baselines, serving system.}
 
-\subsection{Two-tower retrieval}
+\subsection{Task}
+Let $\mathcal{U}$ be the customers, $\mathcal{I}$ the articles and $(u, i, t)$ a purchase. For a
+cutoff date $C$, a model may use only the purchases with $t < C$ and must return for every
+customer $u$ an ordered list $L_u$ of twelve distinct articles. The relevant set $G_u$ holds the
+articles $u$ bought in the seven days $[C, C+7)$; several units of one article count once.
+Every model below, and the served product, follows this rule.
+
+\subsection{Baselines}
+\emph{popularity\_1w} recommends the same list to everyone: the best sellers of the seven days
+before $C$. \emph{popularity\_26w} counts sales over the 26 weeks before $C$ instead.
+\emph{recent} returns the customer's own last distinct purchases, most recent first, up to
+twelve, and fills the rest with popularity\_1w; a customer without history gets
+popularity\_1w.
+
+\subsection{Stage 1: two-tower retrieval}
 \label{sec:retrieval}
+The user tower embeds the customer ID, the mean of the embeddings of the last 50 purchased
+articles $S_u$ (padding masked), the age bucket $a_u$ (unknown, $<$25, 25--34, 35--44, 45--54,
+55+) and the club-membership status $m_u$, with $64 + 16 + 4 + 4 = 88$ dimensions:
+\begin{equation}
+\mathbf{x}_u = \Big[\mathbf{E}_c(u);\ \tfrac{1}{|S_u|}\textstyle\sum_{j \in S_u}\mathbf{E}_h(j);\
+\mathbf{E}_a(a_u);\ \mathbf{E}_m(m_u)\Big].
+\end{equation}
+The item tower embeds the article ID, eleven categorical attributes (product type and group,
+graphical appearance, colour group, perceived colour value and master colour, department,
+index, index group, section, garment group) and a price bucket $b_i$ (seven quantiles of the
+article's mean price in the history, 0 if unseen), with $64 + 12 \cdot 16 = 256$ dimensions:
+\begin{equation}
+\mathbf{x}_i = \big[\mathbf{E}_p(i);\ \mathbf{E}_f(f_1(i)); \dots;\ \mathbf{E}_f(f_{11}(i));\
+\mathbf{E}_b(b_i)\big].
+\end{equation}
+Each tower is a two-layer MLP (Linear to 256, GELU, Linear to 64) followed by $L_2$
+normalisation, giving $\mathbf{u}$ and $\mathbf{v}_i$, and the score is
+$s(u, i) = \mathbf{u}^{\top}\mathbf{v}_i$. \todo{Ilham: confirm hidden width 256, as in the
+checkpoint; the code on GitHub still has 128.}
+
+A batch holds $B$ purchases $(u_b, i_b)$ from the training history; every other article of the
+batch serves as a negative for $u_b$:
+\begin{equation}
+\mathcal{L} = -\frac{1}{B}\sum_{b=1}^{B}\log
+\frac{\exp(s_{bb}/\tau)}{\sum_{b'=1}^{B}\exp(s_{bb'}/\tau)},\qquad s_{bb'} = s(u_b, i_{b'}),
+\end{equation}
+with temperature $\tau = 0.1$. Pairs $b' \neq b$ with the same article or the same customer
+are masked out, since they are not true negatives. The logQ variant~\cite{yi2019} subtracts
+$\log q(i_{b'})$, the smoothed log frequency of the article in the history, from every logit.
+
+The model has 96.4\,M parameters, 87.8\,M (91\%) of them in the customer-ID table. Rows of that
+table are trained only for customers who bought within the training window, which decides who
+the deployed retriever can serve (Section~\ref{sec:serving}). For each customer the 100
+articles with the highest score, found with an exact FAISS inner-product
+index~\cite{johnson2019}, are the candidates for stage 2.
+
+\subsection{Stage 2: reranking}
+Both rerankers score the same candidates with the same 64 features, all computed from data
+before $C$: 15 categorical (article attributes, age bucket, membership status) and 49
+numerical, namely the retrieval rank and score, popularity and momentum of the user and the
+article, user--article repurchase and taxonomy affinity, a favourite-group match and price
+features. They are trained on the labels of the ranker\_train week, keeping customers with at
+least one bought candidate. \todo{Sahib: candidate source of the final runs (two-tower Parquet
+or the fallback generator: recent purchases, favourite-group and global best sellers).}
+
+\emph{LightGBM}~\cite{ke2017} optimises the LambdaRank objective~\cite{burges2010} for
+NDCG@12 with 63 leaves, learning rate 0.05, row and column subsampling of 0.8, $L_1 = 0.1$ and
+$L_2 = 1$, up to 1000 trees with early stopping after 50 rounds on validation NDCG@12.
+
+\emph{Neural reranker.} The article ID (32 dimensions) and each categorical feature
+(8 dimensions) are embedded. A DIN-style target attention~\cite{zhou2018} pools the customer's
+last 50 purchases, with recency positions, using the candidate's embedding as the query; a
+customer without history yields an exact zero vector. The pooled history, the embeddings and
+the standardised numerical features are concatenated and fed to a DCN-V2 cross
+network~\cite{wang2021} with two cross layers in parallel with an MLP (128, 64; dropout 0.2).
+ListNet~\cite{cao2007} trains it on whole candidate lists, 64 customers per batch; pointwise
+binary cross-entropy is the ablation. AdamW (learning rate $10^{-3}$, weight decay $10^{-4}$),
+cosine schedule, gradient clipping at 5, up to 10 epochs with patience 3 on validation.
+
+\subsection{Serving system}
+\label{sec:serving}
+The product answers \code{GET /recommend?customer\_id=\dots} with twelve articles. It is split
+in two so that the container is small and the request path is cheap (Fig.~\ref{fig:system}).
+
+\emph{Offline export} (\code{make serve-export}), as of the day after the data ends
+($C = $ 2020-09-23): the item tower is run over all 105,542 articles and the user tower over the
+738,405 customers who bought in the retriever's training window; the vectors are stored as
+float32 and float16 arrays. The export also stores every customer's recent purchases and the
+popular list, computed by calling the evaluation module's baseline code, and the article names
+shown in the demo.
+
+\emph{Online}, a FastAPI service maps the hashed \code{customer\_id} to its index by binary
+search over a sorted 64-bit key, looks up the user vector and searches an exact FAISS
+inner-product index (an HNSW index~\cite{malkov2020} with $M = 32$ and $ef = 128$ is the
+alternative). Customers without a trained vector fall back to \emph{recent}, and customers
+without any purchase, including IDs the shop has never seen, to \emph{popular}; the response
+states which model answered. The Docker image holds only Python, FastAPI, numpy, FAISS and the
+exported arrays: no PyTorch and no training data. A demo page lets the user pick a real or a
+new customer, switch models and see the customer's past purchases next to the recommendations.
+Unit tests check, for every customer of a synthetic dataset, that the served \emph{recent}
+and \emph{popular} lists are identical to those the evaluation scores, and that the FAISS
+index returns the exact top-$k$. \todo{Ibrahim: reranker in the API, if connected before the freeze.}
 
 % ---------------------------------------------------------------------------------------------
 \section{Experimental Setup}
 \label{sec:setup}
+
+\subsection{Data}
+We use the H\&M Personalized Fashion Recommendations data~\cite{hm2022}: purchases, article
+metadata and customer attributes from September 2018 to September 2020
+(Table~\ref{tab:data}). It is distributed under the competition's terms for non-commercial and
+academic use; customers are identified by hashed IDs, and we use age only as a bucket. The
+product images are not used. Fig.~\ref{fig:weekly} shows the weekly volume with its sales peaks.
 
 \begin{figure}[t]
 \centering
@@ -217,11 +319,53 @@ Val week: pairs with a never-sold article & 5.00\% \\
 \end{tabular}
 \end{table}
 
+\subsection{Splits and protocol}
+Weeks run from Wednesday to Tuesday. The last three weeks are the targets of three splits
+(Table~\ref{tab:splits}): \emph{ranker\_train} (2020-09-02 to 09-08) supplies labels to fit the
+rerankers, \emph{val} (09-09 to 09-15) is used for every choice of model and
+hyperparameter, and \emph{test} (09-16 to 09-22) is evaluated once, at the end. For a split
+with cutoff $C$ every input (history, features, purchase sequences) uses only $t < C$; the
+retriever trains on the 26 weeks before $C$. The rerankers are fitted on ranker\_train labels
+and tuned on val; for the test week they are refitted on val labels with the chosen
+hyperparameters. A shared guard raises an error when a model is applied to a week inside its
+training data, or when a model fitted on labels is evaluated on the same week, and the
+evaluation tool refuses the test split without an explicit flag. \todo{Ilham: is the
+retriever trained once on the ranker\_train history or retrained for each split?}
+
 % split_sizes.tex is generated by src/data/eda.py as a one-column table; it needs the full width.
 \begingroup
 \renewenvironment{table}[1][t]{\begin{table*}[#1]}{\end{table*}}
 \input{tables/split_sizes.tex}
 \endgroup
+
+\subsection{Metrics}
+MAP@12, the competition's metric, is the primary one:
+\begin{equation}
+\mathrm{AP@12}(u) = \frac{1}{\min(|G_u|, 12)}\sum_{k=1}^{12} P_u(k)\,\mathrm{rel}_u(k),
+\end{equation}
+where $P_u(k)$ is the precision of the first $k$ items and $\mathrm{rel}_u(k) = 1$ if the
+$k$-th item is in $G_u$. NDCG@12 uses the ideal list of $\min(|G_u|, 12)$ hits, and
+Recall@$K = |L_u^{K} \cap G_u| / |G_u|$, with $K$ up to 100 for the candidate stage. Each metric
+is averaged over \emph{all} buyers of the target week (72,019 for val), cold ones included; a
+customer without a list scores 0. We also report it by activity (0, 1--4, 5--19, 20+ purchases
+before $C$) and for cold customers, with no purchase before $C$ or none in the last 26 weeks.
+
+\subsection{Implementation and compute}
+Python 3.13 with polars, PyTorch, LightGBM and FAISS; all versions are pinned in
+\code{requirements.txt}. Training runs on one 20\,GB MIG slice of an A100 (about two sevenths of
+the GPU). The retriever uses bf16 autocast, batches of 4096 purchases, AdamW (learning rate
+$10^{-3}$, weight decay $10^{-4}$) and up to 15 epochs with early stopping; the selected
+checkpoint is from epoch 11. \todo{Ilham: early-stopping criterion, time per epoch, peak GPU
+memory. Sahib: training time of both rerankers.} Seeds are fixed to 42. Every evaluation writes
+a JSON run log under \code{runs/}, from which the result tables are generated, and the
+\code{Makefile} reproduces each step from a clean checkout.
+
+\subsection{Deployment measurements}
+We measure on a MacBook Air (Apple silicon, 10 cores, 16\,GB), one server worker, natively and
+in Docker. Each row of Table~\ref{tab:latency} is 1000 sequential requests for $k = 12$ after
+50 warm-up requests, cycling through 24 real customers with at least eight past purchases; the
+cold-start row uses random unknown IDs. Memory is the peak resident set size of the API
+process, and sizes come from the export manifest.
 
 % ---------------------------------------------------------------------------------------------
 \section{Results}
