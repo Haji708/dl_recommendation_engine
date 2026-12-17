@@ -41,10 +41,25 @@ eval:           ## three baselines on the full val -> runs/eval/full/val
 	$(PY) -m src.evaluation.plots --variant full
 
 # ---------- serving module ----------
-.PHONY: serve-export latency
+.PHONY: serve-export latency serve docker-build docker-run docker-latency
 
 serve-export:   ## API files -> artifacts/serving (two-tower too if checkpoints/best_twotower.pt exists)
 	$(PY) -m src.serving.export --variant full
 
 latency:        ## p50/p95/p99, memory, size -> runs/serving/latency.json, report/tables/serving_latency.*
 	$(PY) scripts/latency.py
+
+serve:          ## API + demo without Docker: http://127.0.0.1:8000
+	$(PY) -m uvicorn src.serving.main:app --port 8000
+
+docker-build:   ## CPU image with the API and artifacts/serving (run serve-export first)
+	docker build -t team04-recommender .
+
+docker-run:     ## demo: http://127.0.0.1:8000
+	docker run --rm -p 8000:8000 team04-recommender
+
+docker-latency: ## latency/memory of the container -> runs/serving/latency_docker.json
+	docker run -d --rm --name team04-bench -p 8766:8000 team04-recommender
+	sleep 3
+	$(PY) scripts/latency.py --url http://127.0.0.1:8766 --tag docker --docker-image team04-recommender; \
+	status=$$?; docker stop team04-bench >/dev/null; exit $$status

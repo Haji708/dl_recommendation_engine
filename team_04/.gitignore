@@ -1,4 +1,2 @@
-# H&M datasından yaranır, repo-ya əlavə edilmir
-src/serving/popular.json
 # make serve-export ilə yaranır (~100-250 MB)
 artifacts/
