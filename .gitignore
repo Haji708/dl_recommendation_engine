@@ -32,3 +32,4 @@ team_04/checkpoints/**
 team_04/report/**/*_dev.*
 team_04/runs/data/*_dev.json
 team_04/runs/eval/dev/
+team_04/runs/ranking/dev/
