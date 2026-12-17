@@ -27,6 +27,27 @@ from .io import (
     rank_predictions,
 )
 from .lgbm_ranker import DEFAULT_LGBM_PARAMS, SUPPORTED_OBJECTIVES, LightGBMReranker
+from .neural_dataset import (
+    NumericalScaler,
+    PreparedNeuralData,
+    UserSequenceTable,
+    iter_group_batches,
+    iter_row_batches,
+    prepare_neural_data,
+)
+
+# Lazily loaded so importing src.ranking does not load PyTorch in LightGBM-only runs.
+_NEURAL_EXPORTS = (
+    "DEFAULT_NEURAL_PARAMS",
+    "SUPPORTED_LOSSES",
+    "TargetAttention",
+    "CrossNetV2",
+    "DINDCNNet",
+    "NeuralReranker",
+    "compute_listnet_loss",
+    "compute_bce_loss",
+    "mean_ap_at_k",
+)
 
 __all__ = [
     "DEFAULT_CONFIG",
@@ -57,4 +78,19 @@ __all__ = [
     "DEFAULT_LGBM_PARAMS",
     "SUPPORTED_OBJECTIVES",
     "LightGBMReranker",
+    "NumericalScaler",
+    "UserSequenceTable",
+    "PreparedNeuralData",
+    "prepare_neural_data",
+    "iter_row_batches",
+    "iter_group_batches",
+    *_NEURAL_EXPORTS,
 ]
+
+
+def __getattr__(name: str):
+    if name in _NEURAL_EXPORTS:
+        from . import neural_ranker
+
+        return getattr(neural_ranker, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
