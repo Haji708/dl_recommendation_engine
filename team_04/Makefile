@@ -39,3 +39,9 @@ eval:           ## three baselines on the full val -> runs/eval/full/val
 	$(PY) -m src.evaluation.evaluate --variant full --split val --baseline popularity_26w
 	$(PY) -m src.evaluation.evaluate --variant full --split val --baseline recent
 	$(PY) -m src.evaluation.plots --variant full
+
+# ---------- serving module ----------
+.PHONY: serve-export
+
+serve-export:   ## API files -> artifacts/serving (two-tower too if checkpoints/best_twotower.pt exists)
+	$(PY) -m src.serving.export --variant full
