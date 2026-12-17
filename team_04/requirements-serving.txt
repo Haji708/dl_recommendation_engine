@@ -1,0 +1,6 @@
+# Only what the API container needs (Dockerfile). Same pins as requirements.txt.
+# The towers run offline in src/serving/export.py, so no PyTorch here.
+fastapi==0.168.1
+uvicorn==0.54.0
+numpy==2.5.5
+faiss-cpu==1.16.1

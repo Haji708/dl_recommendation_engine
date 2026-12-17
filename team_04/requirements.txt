@@ -9,6 +9,12 @@ pytest==9.2.0
 kaggle==2.2.5
 six==1.17.0
 
+# Serving (API + demo)
+fastapi==0.168.1
+uvicorn==0.54.0
+faiss-cpu==1.16.1
+httpx2==2.18.1          # FastAPI TestClient (tests/test_serving.py)
+
 # Ranking module (on a CUDA GPU server, install the matching CUDA torch wheel if needed)
 lightgbm==4.7.0
 scipy==1.18.1
