@@ -42,7 +42,13 @@ from src.data.config import VARIANTS, default_variant
 from .candidates import generate_fallback_candidates
 from .compare import evaluate_predictions, evaluate_user_slices
 from .config import RankingPaths, load_config
-from .features import attach_labels, build_ranking_frame, prepare_training_frame
+from .features import (
+    FEATURE_SETS,
+    attach_labels,
+    build_ranking_frame,
+    get_feature_columns,
+    prepare_training_frame,
+)
 from .io import check_reranker_splits, export_predictions, load_candidates, normalize_candidates
 from .lgbm_ranker import SUPPORTED_OBJECTIVES, LightGBMReranker
 
@@ -100,9 +106,19 @@ def _resolve_candidates(
     return cands, source_desc
 
 
-def _default_run_name(model_family: str, objective_or_loss: str) -> str:
+def _default_run_name(
+    model_family: str,
+    objective_or_loss: str,
+    feature_set: str = "full",
+    use_sequence: bool = True,
+) -> str:
     prefix = "lgbm" if model_family == "lightgbm" else "neural"
-    return f"{prefix}_{objective_or_loss}"
+    name = f"{prefix}_{objective_or_loss}"
+    if feature_set != "full":
+        name = f"{name}_{feature_set}"
+    if model_family == "neural" and not use_sequence:
+        name = f"{name}_no_seq"
+    return name
 
 
 def _build_split_features(
@@ -138,9 +154,12 @@ def run_training(
     rebuild_candidates: bool = False,
     objective: str | None = None,
     loss: str | None = None,
+    feature_set: str = "full",
+    use_sequence: bool = True,
     device: str = "auto",
     run_name: str | None = None,
     preds_out: str | Path | None = None,
+    scores_out: str | Path | None = None,
     checkpoint_dir: str | Path | None = None,
     max_candidates_train: int | None = None,
     max_candidates_eval: int | None = None,
@@ -219,11 +238,14 @@ def run_training(
     feat_sec = time.perf_counter() - t1
 
     # 3. Fit chosen model family and score eval_frame.
+    feature_cols, cat_cols = get_feature_columns(feature_set)
     feature_importance_top: list[dict[str, Any]] | None = None
     if model_family == "lightgbm":
-        ranker = LightGBMReranker.from_config(cfg, objective=objective)
+        ranker = LightGBMReranker.from_config(
+            cfg, objective=objective, feature_cols=feature_cols, categorical_cols=cat_cols
+        )
         obj_or_loss = ranker.objective
-        name = run_name or _default_run_name("lightgbm", obj_or_loss)
+        name = run_name or _default_run_name("lightgbm", obj_or_loss, feature_set=feature_set)
 
         t_train = time.perf_counter()
         train_summary = ranker.fit(train_ready, val_frame=val_labeled)
@@ -240,25 +262,38 @@ def run_training(
         from .neural_ranker import NeuralReranker
 
         vocab = api.load_vocab(v, data_cfg)
-        ranker = NeuralReranker.from_config(cfg, vocab=vocab, loss=loss, device=device)
+        ranker = NeuralReranker.from_config(
+            cfg,
+            vocab=vocab,
+            loss=loss,
+            feature_cols=feature_cols,
+            categorical_cols=cat_cols,
+            device=device,
+        )
         obj_or_loss = ranker.loss_name
-        name = run_name or _default_run_name("neural", obj_or_loss)
+        name = run_name or _default_run_name(
+            "neural", obj_or_loss, feature_set=feature_set, use_sequence=use_sequence
+        )
 
         seq_len = int(cfg.get("features", {}).get("seq_len", 50))
-        train_seqs = UserSequenceTable.from_split(
-            t_split,
-            users=train_ready["customer_idx"].unique(),
-            seq_len=seq_len,
-            variant=v,
-            data_cfg=data_cfg,
-        )
-        eval_seqs = UserSequenceTable.from_split(
-            e_split,
-            users=eval_frame["customer_idx"].unique(),
-            seq_len=seq_len,
-            variant=v,
-            data_cfg=data_cfg,
-        )
+        if use_sequence:
+            train_seqs = UserSequenceTable.from_split(
+                t_split,
+                users=train_ready["customer_idx"].unique(),
+                seq_len=seq_len,
+                variant=v,
+                data_cfg=data_cfg,
+            )
+            eval_seqs = UserSequenceTable.from_split(
+                e_split,
+                users=eval_frame["customer_idx"].unique(),
+                seq_len=seq_len,
+                variant=v,
+                data_cfg=data_cfg,
+            )
+        else:
+            train_seqs = UserSequenceTable.empty(seq_len)
+            eval_seqs = UserSequenceTable.empty(seq_len)
 
         t_train = time.perf_counter()
         train_summary = ranker.fit(
@@ -284,11 +319,20 @@ def run_training(
             "variant": v,
             "train_split": t_split,
             "eval_split": e_split,
+            "feature_set": feature_set,
+            "use_sequence": use_sequence if model_family == "neural" else False,
             "train_candidates": train_cand_src,
             "eval_candidates": eval_cand_src,
         },
     )
     exported = export_predictions(scored_eval, pred_path, top_k=top_k)
+
+    raw_scores_path: str | None = None
+    if scores_out is not None:
+        s_path = Path(scores_out)
+        s_path.parent.mkdir(parents=True, exist_ok=True)
+        scored_eval.write_parquet(s_path)
+        raw_scores_path = str(s_path)
 
     # 5. Compute metrics & slices (unless eval_split is feature-only 'serve').
     metrics: dict[str, Any] = {}
@@ -305,6 +349,8 @@ def run_training(
         "variant": v,
         "model_family": model_family,
         "objective_or_loss": obj_or_loss,
+        "feature_set": feature_set,
+        "use_sequence": use_sequence if model_family == "neural" else False,
         "train_split": t_split,
         "eval_split": e_split,
         "early_stopping_used": allow_es,
@@ -316,6 +362,7 @@ def run_training(
         },
         "checkpoint_dir": str(ckpt_path),
         "predictions_path": str(pred_path),
+        "scores_path": raw_scores_path,
         "n_exported_rows": int(exported.height),
         "train_summary": train_summary,
         "timings": {
@@ -383,13 +430,17 @@ def run_inference(
 
         ranker = NeuralReranker.load(ckpt_path, device=device)
         seq_len = int(ranker.params.get("seq_len", 50))
-        eval_seqs = UserSequenceTable.from_split(
-            eval_split,
-            users=eval_frame["customer_idx"].unique(),
-            seq_len=seq_len,
-            variant=v,
-            data_cfg=data_cfg,
-        )
+        use_seq = bool(meta.get("metadata", {}).get("use_sequence", True))
+        if use_seq:
+            eval_seqs = UserSequenceTable.from_split(
+                eval_split,
+                users=eval_frame["customer_idx"].unique(),
+                seq_len=seq_len,
+                variant=v,
+                data_cfg=data_cfg,
+            )
+        else:
+            eval_seqs = UserSequenceTable.empty(seq_len)
         scored = ranker.score_frame(eval_frame, seq_table=eval_seqs)
     else:
         raise ValueError(f"unknown checkpoint model_type {model_type!r}")
@@ -441,9 +492,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--objective", choices=SUPPORTED_OBJECTIVES, default=None, help="LightGBM objective")
     parser.add_argument("--loss", choices=["listnet", "bce"], default=None, help="Neural loss function")
+    parser.add_argument(
+        "--feature-set",
+        choices=sorted(FEATURE_SETS),
+        default="full",
+        help="feature subset for ablations (default: full)",
+    )
+    parser.add_argument(
+        "--no-sequence",
+        action="store_true",
+        help="ablate DIN sequence attention by feeding empty user sequences (neural only)",
+    )
     parser.add_argument("--device", default="auto", help="PyTorch device: auto, cuda, mps, cpu")
     parser.add_argument("--run-name", default=None, help="custom run identifier for outputs")
     parser.add_argument("--preds-out", type=Path, default=None, help="custom prediction Parquet path")
+    parser.add_argument("--scores-out", type=Path, default=None, help="optional full scored-candidates Parquet")
     parser.add_argument("--checkpoint-dir", type=Path, default=None, help="custom checkpoint output dir")
 
     parser.add_argument("--max-candidates-train", type=int, default=None)
@@ -500,9 +563,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         rebuild_candidates=args.rebuild_candidates,
         objective=args.objective,
         loss=args.loss,
+        feature_set=args.feature_set,
+        use_sequence=not args.no_sequence,
         device=args.device,
         run_name=args.run_name,
         preds_out=args.preds_out,
+        scores_out=args.scores_out,
         checkpoint_dir=args.checkpoint_dir,
         max_candidates_train=args.max_candidates_train,
         max_candidates_eval=args.max_candidates_eval,

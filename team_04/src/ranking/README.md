@@ -42,13 +42,23 @@ On the **AI Academy GPU server** (Linux + CUDA), install `requirements.txt` (wit
 # 1. Fast sanity check on the 5% dev sample (never report dev numbers)
 make rank-dev
 
-# 2. Full validation runs (fallback candidates cached automatically)
+# 2. Full validation runs + ablations + hybrid blend in one logged script
+VARIANT=full DEVICE=cuda bash scripts/run_ranking_experiments.sh
+
+# Or run individual models / ablations:
 python -m src.ranking.train --model lightgbm --variant full
 python -m src.ranking.train --model lightgbm --objective binary --variant full
+python -m src.ranking.train --model lightgbm --feature-set no_interactions --variant full
 python -m src.ranking.train --model neural --variant full --device cuda
 python -m src.ranking.train --model neural --loss bce --variant full --device cuda
+python -m src.ranking.train --model neural --no-sequence --variant full --device cuda
 
-# 3. Side-by-side comparison tables and figure
+# 3. Hybrid LightGBM + Neural ensemble (RRF or per-user z-score blend; tune weight on val only)
+python -m src.ranking.blend --variant full --split val --method rrf --tune-weight \
+    --preds-a data/predictions/ranking/lgbm_lambdarank_val.parquet \
+    --preds-b data/predictions/ranking/neural_listnet_val.parquet
+
+# 4. Side-by-side comparison tables and figure
 python -m src.ranking.compare --variant full --split val
 ```
 

@@ -26,7 +26,7 @@ test:
 	$(PY) -m pytest -q
 
 # ---------- ranking module ----------
-.PHONY: rank-dev rank-lgbm rank-neural rank-compare rank-compare-dev
+.PHONY: rank-dev rank-lgbm rank-neural rank-blend rank-compare rank-compare-dev rank-experiments
 
 rank-dev:       ## train LightGBM + Neural on dev sample and compare on val
 	$(PY) -m src.ranking.train --model lightgbm --variant dev
@@ -39,8 +39,16 @@ rank-lgbm:      ## train LightGBM lambdarank on full ranker_train -> val
 rank-neural:    ## train Neural DIN+DCNv2 (listnet) on full ranker_train -> val
 	$(PY) -m src.ranking.train --model neural --variant full --device auto
 
+rank-blend:     ## tune RRF ensemble combining full val LightGBM + Neural predictions
+	$(PY) -m src.ranking.blend --variant full --split val --method rrf --tune-weight \
+		--preds-a data/predictions/ranking/lgbm_lambdarank_val.parquet \
+		--preds-b data/predictions/ranking/neural_listnet_val.parquet
+
 rank-compare:   ## generate full val LightGBM vs Neural tables and figure
 	$(PY) -m src.ranking.compare --variant full --split val
 
 rank-compare-dev:
 	$(PY) -m src.ranking.compare --variant dev --split val
+
+rank-experiments:  ## full benchmark + ablations + blend + compare (logged to data/logs/)
+	bash scripts/run_ranking_experiments.sh

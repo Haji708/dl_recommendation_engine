@@ -50,15 +50,16 @@ USER_CAT_COLS: tuple[str, ...] = (
 
 CATEGORICAL_COLS: tuple[str, ...] = ITEM_CAT_COLS + USER_CAT_COLS
 
-NUMERICAL_COLS: tuple[str, ...] = (
-    # Retrieval signals
+RETRIEVAL_NUM_COLS: tuple[str, ...] = (
     "retrieval_rank",
     "retrieval_rr",
     "retrieval_pct_rank",
     "retrieval_score",
     "retrieval_score_diff_max",
     "retrieval_score_z",
-    # User profile & activity
+)
+
+USER_NUM_COLS: tuple[str, ...] = (
     "age",
     "FN",
     "Active",
@@ -72,7 +73,9 @@ NUMERICAL_COLS: tuple[str, ...] = (
     "log_n_purchases",
     "user_recent_activity_ratio",
     "user_repeat_rate",
-    # Item popularity, lifecycle & momentum
+)
+
+ITEM_NUM_COLS: tuple[str, ...] = (
     "sales_1w",
     "sales_4w",
     "sales_hist",
@@ -87,7 +90,9 @@ NUMERICAL_COLS: tuple[str, ...] = (
     "sales_1w_to_4w_ratio",
     "sales_4w_to_hist_ratio",
     "sales_per_buyer_4w",
-    # User x Item interaction & affinity (strictly < cutoff)
+)
+
+INTERACTION_NUM_COLS: tuple[str, ...] = (
     "user_item_purchase_count",
     "user_item_purchase_count_4w",
     "user_bought_item_before",
@@ -106,7 +111,34 @@ NUMERICAL_COLS: tuple[str, ...] = (
     "is_cold_user_and_popular_item",
 )
 
+NUMERICAL_COLS: tuple[str, ...] = (
+    RETRIEVAL_NUM_COLS + USER_NUM_COLS + ITEM_NUM_COLS + INTERACTION_NUM_COLS
+)
+
 FEATURE_COLS: tuple[str, ...] = CATEGORICAL_COLS + NUMERICAL_COLS
+
+# Named feature subsets for controlled Stage-2 ablations in the report.
+FEATURE_SETS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "full": (CATEGORICAL_COLS, NUMERICAL_COLS),
+    "no_interactions": (
+        CATEGORICAL_COLS,
+        RETRIEVAL_NUM_COLS + USER_NUM_COLS + ITEM_NUM_COLS,
+    ),
+    "no_retrieval": (
+        CATEGORICAL_COLS,
+        USER_NUM_COLS + ITEM_NUM_COLS + INTERACTION_NUM_COLS,
+    ),
+    "retrieval_only": ((), RETRIEVAL_NUM_COLS),
+}
+
+
+def get_feature_columns(feature_set: str = "full") -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return (feature_cols, categorical_cols) for a named feature ablation set."""
+    if feature_set not in FEATURE_SETS:
+        known = ", ".join(sorted(FEATURE_SETS))
+        raise ValueError(f"unknown feature_set {feature_set!r}; choose from: {known}")
+    cat_cols, num_cols = FEATURE_SETS[feature_set]
+    return cat_cols + num_cols, cat_cols
 
 # Taxonomy columns used to compute per-user category purchase affinities.
 _AFFINITY_SPEC: tuple[tuple[str, str], ...] = (

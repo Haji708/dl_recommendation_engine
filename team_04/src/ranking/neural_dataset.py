@@ -202,8 +202,11 @@ def prepare_neural_data(
     customer_ids = frame["customer_idx"].to_numpy().astype(np.int32, copy=False)
     article_ids = frame["article_idx"].to_numpy().astype(np.int64, copy=False)
 
-    cat_raw = frame.select(list(categorical_cols)).to_numpy()
-    cat_features = np.ascontiguousarray(cat_raw, dtype=np.int64)
+    if len(categorical_cols) > 0:
+        cat_raw = frame.select(list(categorical_cols)).to_numpy()
+        cat_features = np.ascontiguousarray(cat_raw, dtype=np.int64)
+    else:
+        cat_features = np.zeros((frame.height, 0), dtype=np.int64)
 
     num_raw = frame.select(list(numerical_cols)).to_numpy().astype(np.float32, copy=False)
     num_features = np.ascontiguousarray(scaler.transform(num_raw), dtype=np.float32)

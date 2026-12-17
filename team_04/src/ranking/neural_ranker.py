@@ -343,6 +343,8 @@ class NeuralReranker:
         cfg: dict[str, Any],
         vocab: dict[str, int],
         loss: str | None = None,
+        feature_cols: Sequence[str] = FEATURE_COLS,
+        categorical_cols: Sequence[str] = CATEGORICAL_COLS,
         device: str | None = "auto",
     ) -> NeuralReranker:
         """Create a NeuralReranker from the loaded configs/ranking.yaml dictionary."""
@@ -352,7 +354,14 @@ class NeuralReranker:
         if loss is not None:
             neural_params["loss"] = loss
         seed = int(cfg.get("seed", 42))
-        return cls(vocab=vocab, params=neural_params, seed=seed, device=device)
+        return cls(
+            vocab=vocab,
+            params=neural_params,
+            feature_cols=feature_cols,
+            categorical_cols=categorical_cols,
+            seed=seed,
+            device=device,
+        )
 
     @property
     def loss_name(self) -> str:
