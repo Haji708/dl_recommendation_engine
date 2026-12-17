@@ -66,16 +66,16 @@ def _save(out: Path, name: str, array: np.ndarray) -> dict:
     return {"file": name, "shape": list(array.shape), "dtype": str(array.dtype), "mb": round(path.stat().st_size / 2**20, 2)}
 
 
-def build_base(out: Path, split: str, variant: str) -> dict:
+def build_base(out: Path, split: str, variant: str, cfg: dict | None = None) -> dict:
     """Article metadata, customer lookup, popular list and each customer's recent purchases."""
     from src.data import api
     from src.evaluation.baselines import PopularityBaseline, recent_items
 
-    vocab = api.load_vocab(variant)
+    vocab = api.load_vocab(variant, cfg)
     n_customers, n_items = int(vocab["customer_idx"]), int(vocab["article_idx"])
 
     # --- articles: lists indexed by article_idx, slot 0 is padding ---
-    arts = api.load_articles(variant).sort("article_idx")
+    arts = api.load_articles(variant, cfg).sort("article_idx")
     meta = {name: [""] * n_items for name in ("article_id", "name", "type", "colour", "group")}
     idx = arts["article_idx"].to_list()
     for name, col in [("article_id", "article_id"), ("name", "prod_name"), ("type", "product_type_name"),
@@ -86,7 +86,7 @@ def build_base(out: Path, split: str, variant: str) -> dict:
     (out / "articles.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
 
     # --- customer_id -> customer_idx via a sorted 64-bit key ---
-    cmap, _ = api.load_maps(variant)
+    cmap, _ = api.load_maps(variant, cfg)
     keys = np.array([customer_key(c) for c in cmap["customer_id"].to_list()], dtype=np.uint64)
     rows = cmap["customer_idx"].to_numpy().astype(np.int32)
     order = np.argsort(keys, kind="stable")
@@ -95,11 +95,12 @@ def build_base(out: Path, split: str, variant: str) -> dict:
         raise RuntimeError("two customer_ids share their first 16 hex digits; widen customer_key()")
 
     # --- popular: the evaluation baseline, fitted on the serve cutoff ---
-    pop = PopularityBaseline(mode="1w").fit_split(split, variant=variant)
+    # (what PopularityBaseline.fit_split does for mode "1w", with our cfg passed through)
+    pop = PopularityBaseline(mode="1w").fit(items=api.load_item_features(split, variant, cfg))
     popular = np.asarray(pop.top(N_POPULAR), dtype=np.int32)
 
     # --- recent purchases: recent_items() for every customer with a history ---
-    seqs = api.load_user_sequences(split, variant)
+    seqs = api.load_user_sequences(split, variant, cfg)
     indptr = np.zeros(n_customers + 1, dtype=np.int64)
     lists: dict[int, list[int]] = {}
     for cust, seq in zip(seqs["customer_idx"].to_list(), seqs["seq"].to_list()):
@@ -129,11 +130,11 @@ def build_base(out: Path, split: str, variant: str) -> dict:
     }
 
 
-def write_samples(out: Path, variant: str, candidates: np.ndarray, seed: int = 42) -> None:
+def write_samples(out: Path, variant: str, candidates: np.ndarray, seed: int = 42, cfg: dict | None = None) -> None:
     """A few real customer_ids with a purchase history, for the demo page and the latency test."""
     from src.data import api
 
-    cmap, _ = api.load_maps(variant)
+    cmap, _ = api.load_maps(variant, cfg)
     rng = np.random.default_rng(seed)
     picked = rng.choice(candidates, size=min(N_SAMPLE_CUSTOMERS, len(candidates)), replace=False)
     ids = dict(zip(cmap["customer_idx"].to_list(), cmap["customer_id"].to_list()))
@@ -228,6 +229,37 @@ def build_two_tower(out: Path, split: str, variant: str, checkpoint: Path, kwarg
     }
 
 
+def run(out: Path, split: str = "serve", variant: str = "full", steps=("base",), checkpoint: Path = DEFAULT_CKPT,
+        kwargs_path: Path = DEFAULT_KWARGS, train_split: str = "ranker_train", cfg: dict | None = None) -> dict:
+    """Run the export steps into `out` and write manifest.json. Returns the manifest."""
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    manifest.update({"split": split, "variant": variant})
+
+    for step in steps:
+        t0 = time.time()
+        if step == "base":
+            manifest["base"] = build_base(out, split, variant, cfg)
+        elif step == "two_tower":
+            manifest["two_tower"] = build_two_tower(out, split, variant, checkpoint, kwargs_path, train_split)
+        else:
+            raise SystemExit(f"unknown step {step!r}; choose from base, two_tower")
+        manifest[step]["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        manifest[step]["git_commit"] = _git_commit()
+        print(f"[export] {step} done in {time.time() - t0:.1f}s")
+
+    # Demo customers: prefer ones every model can serve (8+ past purchases, a two-tower vector).
+    counts = np.diff(np.load(out / "recent_indptr.npy"))
+    rich = np.flatnonzero(counts >= 8)
+    if (out / "tt_user_rows.npy").exists():
+        rich = np.intersect1d(rich, np.load(out / "tt_user_rows.npy"))
+    write_samples(out, variant, rich if len(rich) else np.flatnonzero(counts > 0), cfg=cfg)
+
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--variant", choices=["full", "dev"], default="full")
@@ -244,36 +276,7 @@ def main() -> None:
     if args.steps == "auto" and not args.checkpoint.exists():
         print(f"[export] no checkpoint at {args.checkpoint}: skipping the two-tower step")
         steps = ["base"]
-
-    args.out.mkdir(parents=True, exist_ok=True)
-    manifest_path = args.out / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    manifest.update({"split": args.split, "variant": args.variant})
-
-    for step in steps:
-        t0 = time.time()
-        if step == "base":
-            manifest["base"] = build_base(args.out, args.split, args.variant)
-            manifest["base"]["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            manifest["base"]["git_commit"] = _git_commit()
-        elif step == "two_tower":
-            manifest["two_tower"] = build_two_tower(args.out, args.split, args.variant, args.checkpoint,
-                                                    args.model_kwargs, args.train_split)
-            manifest["two_tower"]["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            manifest["two_tower"]["git_commit"] = _git_commit()
-        else:
-            raise SystemExit(f"unknown step {step!r}; choose from base, two_tower")
-        print(f"[export] {step} done in {time.time() - t0:.1f}s")
-
-    # Demo customers: prefer ones the two-tower can serve, so every model can be shown.
-    rows = np.load(args.out / "tt_user_rows.npy") if (args.out / "tt_user_rows.npy").exists() else None
-    indptr = np.load(args.out / "recent_indptr.npy")
-    rich = np.flatnonzero(np.diff(indptr) >= 8)  # at least 8 distinct past purchases
-    if rows is not None:
-        rich = np.intersect1d(rich, rows)
-    write_samples(args.out, args.variant, rich)
-
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest = run(args.out, args.split, args.variant, steps, args.checkpoint, args.model_kwargs, args.train_split)
     print(json.dumps(manifest, indent=2))
 
 
