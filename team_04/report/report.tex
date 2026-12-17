@@ -371,17 +371,128 @@ process, and sizes come from the export manifest.
 \section{Results}
 \label{sec:results}
 
+\subsection{Overall accuracy}
+Table~\ref{tab:eval_results} lists every model on the validation week; the numbers are
+generated from the tracked run logs. Among the baselines, the customer's own recent purchases
+reach a MAP@12 of 0.0243, 3.7 times the 0.0066 of last week's best sellers, and best sellers
+counted over 26 weeks fall to 0.0027: what sold last week predicts next week far better than
+what sold over half a year, in line with the drift visible in Fig.~\ref{fig:weekly}.
+\todo{Ilham, Sahib, Mahammad: two-tower (top-12), LightGBM and neural reranker rows on val;
+the chosen model once on test; one sentence each on what beats what.}
+
+\input{tables/eval_results.tex}
+
+\subsection{Retrieval}
+\todo{Ilham: Recall@12 and Recall@100 of the two-tower against the candidates of the baselines,
+and the ablations from the proposal: ID-only towers vs content features, logQ correction on
+vs off (table from the tracked runs).}
+
+\subsection{Reranking}
+\todo{Sahib: the generated table ranking\_comparison.tex (LightGBM vs neural on
+the same candidates) and the ablations: BCE vs ListNet, without the purchase sequence, without
+user--article interaction features.}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{eval_cold_start.png}
+\caption{MAP@12 on the validation week by the number of earlier purchases (left) and for cold
+and warm customers (right), where \emph{cold, all history} means no purchase before the cutoff
+and \emph{cold, window} no purchase in the last 26 weeks.}
+\label{fig:cold}
+\end{figure*}
+
+\subsection{Cold start and customer groups}
+Fig.~\ref{fig:cold} splits the validation week by customer history. For the 5,395 buyers
+without any earlier purchase, the recent-purchase baseline has nothing to repeat and equals
+popularity (MAP@12 0.0064). Its advantage is largest for occasional customers with one to four
+purchases (0.0328 against 0.0080) and remains for the 47,888 heavy customers with twenty or
+more (0.0256 against 0.0059). For the 12,094 customers who bought nothing in the last 26 weeks,
+their old purchases are slightly worse than last week's best sellers (0.0063 against 0.0074):
+stale history does not help. \todo{add the two-stage model to the figure (\code{python -m
+src.evaluation.plots}) and describe its cold-start behaviour.}
+
 \subsection{Deployment}
 \label{sec:deployment}
+Table~\ref{tab:latency} gives the request latency of the API, measured as described in
+Section~\ref{sec:setup}. Without the network layer of Docker the median request takes under
+0.5\,ms; in the container it takes 0.8--0.9\,ms, and the 95th percentile stays near 1\,ms. The
+time spent inside the handler is about 0.01\,ms for the list-based models: almost all of the
+latency is HTTP and JSON. A single worker answers more than 1000 sequential requests per second
+in the container. \todo{two-tower rows (flat and HNSW) after the export of the trained
+checkpoint (\code{make latency}, \code{make docker-latency}).}
+
+\begin{table}[t]
+\centering
+\caption{API latency in ms for $k = 12$, 1000 sequential requests per row
+(\code{runs/serving/latency*.json}).}
+\label{tab:latency}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llrrr}
+\hline
+Run & Requests for (model) & p50 & p95 & p99 \\
+\hline
+Native & known customers (recent) & 0.48 & 0.53 & 0.58 \\
+       & known customers (popular) & 0.49 & 0.52 & 0.59 \\
+       & unknown customers (popular) & 0.44 & 0.47 & 0.50 \\
+Docker & known customers (recent) & 0.88 & 1.12 & 1.59 \\
+       & known customers (popular) & 0.87 & 1.01 & 1.39 \\
+       & unknown customers (popular) & 0.81 & 0.99 & 1.47 \\
+\hline
+\end{tabular}
+\end{table}
+
+\emph{Size and memory.} The trained retriever has 96.4\,M parameters, 368\,MB in float32; its
+checkpoint with the optimiser state takes 1.16\,GB. The API never loads it: the exported item
+vectors take 27\,MB (float32) and the user vectors of 738,405 customers 95\,MB (float16). The
+base artifacts (recent purchases of 1,362,281 customers, the popular list, the customer lookup
+and article names) take 72.5\,MB. The Docker image is 484.5\,MB, of which about 160\,MB is the
+Python base image and 125\,MB the four Python packages. The API process peaks at 171\,MB of memory natively and 158\,MB in the container,
+and loads its artifacts in under 0.1\,s. \emph{Cost:} one server process on a laptop CPU
+is enough, so the service fits the smallest cloud instances. \todo{memory and image size with the two-tower vectors.}
 
 % ---------------------------------------------------------------------------------------------
 \section{Discussion and Limitations}
 
+\emph{Strong simple baselines.} A customer's own recent purchases are hard to beat in fashion
+retail: the baseline is a lookup, yet it multiplies the MAP@12 of popularity by 3.7. As warned
+by~\cite{dacrema2019}, we report it next to every neural model. \todo{state honestly whether
+the two-stage model beats it, and by how much, on val and test.}
+
+\emph{Freshness.} Popularity over one week beats popularity over 26 weeks by 2.4 times, and old
+purchases do not help customers who have been away for half a year. Recommendations must be
+recomputed often; our export takes seconds for the list-based models, so a nightly refresh is
+cheap, while the two-tower vectors need the GPU.
+
+\emph{Who can be served.} 91\% of the retriever's parameters are customer-ID embeddings, which
+exist only for customers seen in training. The serving cascade handles everyone else, but a new
+customer only ever sees best sellers. Content features alone (age, membership, first purchases)
+could serve new customers sooner.
+
+\emph{Limitations.} All results come from one retailer, offline, on single target weeks and a
+single seed, without confidence intervals; an online test with real customers might rank the
+models differently. The served lists are a snapshot as of 2020-09-23 and do not react to
+purchases made after it. Latency was measured on one laptop with sequential requests, not
+under concurrent load. Product images and text descriptions were not used, although they could
+help with the 5\% of purchases of never-sold articles. Prices in the data are normalised by
+H\&M, so price features capture only relative price.
+
 % ---------------------------------------------------------------------------------------------
 \section{Conclusion}
+We built a two-stage recommender for fashion retail on the H\&M data, evaluated it on a
+leak-free, time-based protocol against strong baselines, and deployed it as a CPU service with
+a demo page: a 484.5\,MB Docker image without PyTorch that answers in about 1\,ms and has an
+answer for every customer, known or new. \todo{one sentence with the final test result.} Next
+steps are using images and descriptions for new articles, serving the reranker online, and
+refreshing the exported vectors daily.
 
 % ---------------------------------------------------------------------------------------------
 \section*{Tools and Acknowledgements}
+Training ran on the AI Academy's A100 GPUs (Hyperstack) provided for the course. We used
+Python, polars, PyTorch, LightGBM, FAISS, FastAPI and Docker. \emph{AI assistance:}
+I.~Aghazada used Claude (Anthropic) to help write the serving code, its tests and benchmark,
+and to draft this report; every line and number was reviewed, run and checked by the authors.
+\todo{each member: which AI tools you used and for what, or that you used none.}
 
 % ---------------------------------------------------------------------------------------------
 \begin{thebibliography}{99}
