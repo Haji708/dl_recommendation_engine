@@ -1,0 +1,309 @@
+% Team 04 final report. Build from team_04/: make report  (tectonic, or pdflatex twice)
+% Every [TODO: ...] renders in red; `grep -n todo report/report.tex` must be empty before v1.0-final.
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{iftex}
+\ifPDFTeX\usepackage[T1]{fontenc}\usepackage{newtxtext,newtxmath}% pdflatex / Overleaf
+\else\usepackage{fontspec}\setmainfont{texgyretermes}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]\fi % xelatex / tectonic: Times as IEEE asks
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\graphicspath{{figures/}}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+
+\title{A Two-Stage Neural Recommendation Engine for Fashion Retail}
+
+\author{
+\IEEEauthorblockN{Aghazada, Ibrahim}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Aliyev, Sahib}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Hajiyev, Ilham}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Mammadli, Mahammad}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Sakhrayev, Khizri}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+}
+
+\maketitle
+
+\begin{abstract}
+A fashion retailer has to choose, for each of more than a million customers, a few articles
+out of a catalogue of over 100,000 whose assortment keeps changing: 5\% of next week's
+customer--article purchase pairs involve an article that was never sold before. We build and deploy a two-stage
+recommender on the H\&M Personalized Fashion Recommendations dataset (31.8 million purchases,
+1.37 million customers, 105,542 articles). A two-tower network with ID, purchase-history and
+content features retrieves candidates through a FAISS index, and a reranker orders them into
+a list of twelve; we compare a LightGBM LambdaRank model with a neural reranker that combines
+DIN-style attention over the purchase history with a DCN-V2 cross network. Every model trains
+on one 20\,GB A100 MIG slice and is evaluated on a strict time-based split, one week each for
+reranker training, validation and a test week touched once, against popularity and
+recent-purchase baselines, with MAP@12, NDCG@12, Recall@$K$ and per-group cold-start results.
+\todo{headline: best model, MAP@12 on test vs the recent-purchase baseline.}
+The product is a FastAPI service in a 484\,MB CPU Docker image without PyTorch: user and item
+vectors are exported offline, a request is answered in about 1\,ms at the 95th percentile, and
+customers the models cannot serve fall back to their recent purchases or to popular items.
+Code: \url{https://github.com/Haji708/dl_recommendation_engine/tree/v1.0-final}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+recommender systems, two-tower retrieval, learning to rank, approximate nearest neighbour search, model deployment
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------------------------
+\section{Introduction}
+
+An online fashion shop shows each signed-in customer a short row of suggested articles. The
+shop's recommendation team needs a service that fills that row: given a customer, return the
+articles the customer is most likely to buy next week, fast enough to sit in a page request,
+and with a sensible answer for customers it knows nothing about. We take the H\&M
+Personalized Fashion Recommendations dataset~\cite{hm2022} as a stand-in for such a shop and
+the task as it was posed there: for every customer, predict twelve articles they will buy in
+the seven days after the data ends, scored by MAP@12.
+
+Three properties of the data shape the design. \emph{Scale}: scoring all
+$1.37\text{M} \times 105\text{k}$ customer--article pairs per request is out of the question,
+so a cheap first stage must reduce the catalogue to a few candidates that a more expressive
+second stage can rank~\cite{covington2016}. \emph{Skew and drift}: the top 1\% of articles
+account for 18.6\% of all purchases, the median customer made only nine purchases in two
+years, and weekly volume swings by a factor of three with sales and seasons
+(Fig.~\ref{fig:weekly}). \emph{Cold start}: 7.5\% of next week's buyers have never bought
+before, 16.8\% have not bought within the last 26 weeks, and 5\% of the purchased pairs involve
+an article with no earlier sale (Tables~\ref{tab:data} and~\ref{tab:splits}).
+
+Our contributions are:
+\begin{itemize}
+\item a leak-free, time-based protocol with separate weeks for reranker training, validation
+and test, shared by every module through one data interface, with cold-start and activity
+slices (Section~\ref{sec:setup});
+\item a two-tower retriever with content features, trained with an in-batch softmax on a
+20\,GB GPU slice and searched with FAISS (Section~\ref{sec:retrieval});
+\item a controlled comparison of a gradient-boosted and a neural reranker on the same
+candidates and the same 64 features, with ablations (Section~\ref{sec:results});
+\item a deployed CPU product, whose served baselines are tested to be identical to the
+evaluated ones, with latency, memory and size measurements (Section~\ref{sec:deployment}).
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=9mm,
+              minimum width=24mm, inner sep=3pt, fill=white},
+  arr/.style={-Latex, thick},
+  lane/.style={draw=gray!60, dashed, rounded corners=4pt, inner sep=5pt},
+  lbl/.style={font=\footnotesize\itshape, text=gray!80!black, anchor=south west}]
+  % offline
+  \node[box] (data) {H\&M purchases\\31.8M rows};
+  \node[box, right=7mm of data] (split) {Time splits and\\features ($t < C$)};
+  \node[box, right=7mm of split] (tt) {Two-tower\\retriever};
+  \node[box, right=7mm of tt] (cand) {FAISS\\top-100 candidates};
+  \node[box, right=7mm of cand] (rr) {Reranker: LightGBM\\or DIN + DCN-V2};
+  \node[box, right=7mm of rr] (top) {Top-12 per customer\\MAP@12, NDCG@12};
+  \draw[arr] (data) -- (split);
+  \draw[arr] (split) -- (tt);
+  \draw[arr] (tt) -- (cand);
+  \draw[arr] (cand) -- (rr);
+  \draw[arr] (rr) -- (top);
+  % online
+  \node[box, below=14mm of split] (req) {Request\\\code{customer\_id}};
+  \node[box, right=7mm of req] (look) {FastAPI\\ID lookup};
+  \node[box, right=7mm of look] (faiss) {User vector\\FAISS search};
+  \node[box, right=7mm of faiss] (fb) {Fallback: recent\\purchases, popular};
+  \node[box, right=7mm of fb] (resp) {12 articles\\p95 $\approx$ 1\,ms};
+  \draw[arr] (req) -- (look);
+  \draw[arr] (look) -- (faiss);
+  \draw[arr] (faiss) -- (fb);
+  \draw[arr] (fb) -- (resp);
+  \draw[arr, dashed] (tt.south) -- node[pos=0.45, left=4pt, font=\scriptsize, align=right] {export vectors\\(offline)} (faiss.north);
+  \begin{scope}[on background layer]
+    \node[lane, fit=(data)(top)] (off) {};
+    \node[lane, fit=(req)(resp)] (on) {};
+  \end{scope}
+  \node[lbl] at (off.north west) {Offline: training and evaluation on one 20\,GB A100 MIG slice};
+  \node[lbl, anchor=north west] at (on.south west) {Online: CPU container (FastAPI, numpy, FAISS; no PyTorch)};
+\end{tikzpicture}}
+\caption{System overview. Offline, the retriever narrows 105,542 articles to 100 candidates per
+customer and a reranker picks twelve. Online, the API looks up precomputed vectors and falls
+back to simpler models for customers the retriever cannot serve.}
+\label{fig:system}
+\end{figure*}
+
+% ---------------------------------------------------------------------------------------------
+\section{Related Work}
+
+\emph{Two-stage recommenders and two-tower retrieval.} Covington et al.~\cite{covington2016}
+split YouTube recommendation into candidate generation, a network that embeds users and items
+so that retrieval becomes a nearest-neighbour search, and a separate ranking network. Two-tower
+models trained with an in-batch softmax are the standard first stage; because popular items
+appear as in-batch negatives more often, Yi et al.~\cite{yi2019} subtract the log of each
+item's sampling probability (the logQ correction), and Huang et al.~\cite{huang2020} show the
+same embedding-based retrieval at the scale of Facebook search. Our retriever follows this
+recipe with ID, history and content features and tests the logQ correction as an ablation.
+
+\emph{Nearest-neighbour search.} FAISS~\cite{johnson2019} provides exact and approximate
+inner-product indexes; HNSW graphs~\cite{malkov2020} trade a small loss of recall for
+sub-linear search. We serve with an exact index, which reproduces the offline ranking, and
+measure HNSW as an alternative.
+
+\emph{Learning to rank.} Gradient-boosted trees with the LambdaRank objective~\cite{burges2010},
+here in LightGBM~\cite{ke2017}, are a strong default for reranking hand-built features. Neural
+rankers model the interaction between the user's history and the candidate directly:
+DIN~\cite{zhou2018} attends over past behaviour with the candidate as the query, and
+DCN-V2~\cite{wang2021} learns explicit feature crosses. ListNet~\cite{cao2007} trains such a
+network on whole candidate lists. We compare the two families on identical candidates and
+features.
+
+\emph{Baselines and evaluation.} Ferrari Dacrema et al.~\cite{dacrema2019} found that many
+neural recommenders do not beat well-tuned simple baselines, and Meng et
+al.~\cite{meng2020} show that random splits leak future information and change the ranking of
+models. We therefore evaluate on a strictly time-based split and report popularity and
+recent-purchase baselines next to every neural model.
+
+% ---------------------------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+\todo{Part 2: task, two-tower retriever, rerankers, baselines, serving system.}
+
+\subsection{Two-tower retrieval}
+\label{sec:retrieval}
+
+% ---------------------------------------------------------------------------------------------
+\section{Experimental Setup}
+\label{sec:setup}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{data_weekly_transactions.png}
+\caption{Weekly purchases over the two years of data; dashed lines mark the target weeks of
+the three splits.}
+\label{fig:weekly}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Dataset statistics, 2018-09-20 to 2020-09-22 (\code{runs/data/data\_stats.json}).}
+\label{tab:data}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lr}
+\hline
+Transactions & 31,788,324 \\
+Customers (with a purchase) & 1,371,980 (1,362,281) \\
+Articles (ever sold) & 105,542 (104,547) \\
+Purchases on the top 1\% of articles & 18.6\% \\
+Median purchases per customer & 9 \\
+\hline
+Val week: buyers with no earlier purchase & 7.49\% \\
+\quad with none in the last 26 weeks & 16.79\% \\
+Val week: pairs with a never-sold article & 5.00\% \\
+\quad with an article the buyer had bought & 3.93\% \\
+\hline
+\end{tabular}
+\end{table}
+
+% split_sizes.tex is generated by src/data/eda.py as a one-column table; it needs the full width.
+\begingroup
+\renewenvironment{table}[1][t]{\begin{table*}[#1]}{\end{table*}}
+\input{tables/split_sizes.tex}
+\endgroup
+
+% ---------------------------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\subsection{Deployment}
+\label{sec:deployment}
+
+% ---------------------------------------------------------------------------------------------
+\section{Discussion and Limitations}
+
+% ---------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+% ---------------------------------------------------------------------------------------------
+\section*{Tools and Acknowledgements}
+
+% ---------------------------------------------------------------------------------------------
+\begin{thebibliography}{99}
+
+\bibitem{hm2022}
+C.~Garc\'{i}a~Ling, ElizabethHMGroup, FridaRim, inversion, J.~Ferrando, Maggie, neuraloverflow,
+and xlsrln, ``H\&M personalized fashion recommendations,'' Kaggle, 2022. [Online]. Available:
+\url{https://kaggle.com/competitions/h-and-m-personalized-fashion-recommendations}
+
+\bibitem{covington2016}
+P.~Covington, J.~Adams, and E.~Sargin, ``Deep neural networks for YouTube recommendations,''
+in \emph{Proc. 10th ACM Conf. Recommender Systems (RecSys)}, 2016, pp.~191--198.
+
+\bibitem{yi2019}
+X.~Yi, J.~Yang, L.~Hong, D.~Z. Cheng, L.~Heldt, A.~Kumthekar, Z.~Zhao, L.~Wei, and E.~Chi,
+``Sampling-bias-corrected neural modeling for large corpus item recommendations,'' in
+\emph{Proc. 13th ACM Conf. Recommender Systems (RecSys)}, 2019, pp.~269--277.
+
+\bibitem{huang2020}
+J.-T. Huang, A.~Sharma, S.~Sun, L.~Xia, D.~Zhang, P.~Pronin, J.~Padmanabhan, G.~Ottaviano, and
+L.~Yang, ``Embedding-based retrieval in Facebook search,'' in \emph{Proc. 26th ACM SIGKDD Int.
+Conf. Knowledge Discovery \& Data Mining}, 2020, pp.~2553--2561.
+
+\bibitem{johnson2019}
+J.~Johnson, M.~Douze, and H.~J\'{e}gou, ``Billion-scale similarity search with GPUs,''
+\emph{IEEE Trans. Big Data}, vol.~7, no.~3, pp.~535--547, 2021.
+
+\bibitem{malkov2020}
+Y.~A. Malkov and D.~A. Yashunin, ``Efficient and robust approximate nearest neighbor search
+using hierarchical navigable small world graphs,'' \emph{IEEE Trans. Pattern Anal. Mach.
+Intell.}, vol.~42, no.~4, pp.~824--836, 2020.
+
+\bibitem{burges2010}
+C.~J.~C. Burges, ``From RankNet to LambdaRank to LambdaMART: An overview,'' Microsoft Research,
+Tech. Rep. MSR-TR-2010-82, 2010.
+
+\bibitem{ke2017}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye, and T.-Y. Liu, ``LightGBM: A highly
+efficient gradient boosting decision tree,'' in \emph{Advances in Neural Information Processing
+Systems 30}, 2017, pp.~3146--3154.
+
+\bibitem{zhou2018}
+G.~Zhou, X.~Zhu, C.~Song, Y.~Fan, H.~Zhu, X.~Ma, Y.~Yan, J.~Jin, H.~Li, and K.~Gai, ``Deep
+interest network for click-through rate prediction,'' in \emph{Proc. 24th ACM SIGKDD Int. Conf.
+Knowledge Discovery \& Data Mining}, 2018, pp.~1059--1068.
+
+\bibitem{wang2021}
+R.~Wang, R.~Shivanna, D.~Cheng, S.~Jain, D.~Lin, L.~Hong, and E.~Chi, ``DCN V2: Improved deep
+\& cross network and practical lessons for web-scale learning to rank systems,'' in
+\emph{Proc. Web Conf. (WWW)}, 2021, pp.~1785--1797.
+
+\bibitem{cao2007}
+Z.~Cao, T.~Qin, T.-Y. Liu, M.-F. Tsai, and H.~Li, ``Learning to rank: From pairwise approach to
+listwise approach,'' in \emph{Proc. 24th Int. Conf. Machine Learning (ICML)}, 2007,
+pp.~129--136.
+
+\bibitem{dacrema2019}
+M.~Ferrari~Dacrema, P.~Cremonesi, and D.~Jannach, ``Are we really making much progress? A
+worrying analysis of recent neural recommendation approaches,'' in \emph{Proc. 13th ACM Conf.
+Recommender Systems (RecSys)}, 2019, pp.~101--109.
+
+\bibitem{meng2020}
+Z.~Meng, R.~McCreadie, C.~Macdonald, and I.~Ounis, ``Exploring data splitting strategies for
+the evaluation of recommendation models,'' in \emph{Proc. 14th ACM Conf. Recommender Systems
+(RecSys)}, 2020, pp.~681--686.
+
+\end{thebibliography}
+
+\end{document}
