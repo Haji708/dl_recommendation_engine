@@ -1,0 +1,77 @@
+{
+  "measured_at": "2026-12-17 22:51:21",
+  "git_commit": "2a5e984",
+  "machine": {
+    "platform": "macOS-26.5",
+    "cpu": "arm",
+    "cpus": 10,
+    "python": "3.13.15"
+  },
+  "requests_per_scenario": 1000,
+  "warmup": 50,
+  "servers": [
+    {
+      "index": null,
+      "models": [
+        "recent",
+        "popular"
+      ],
+      "startup_seconds": 0.04,
+      "rss_after_load_mb": 157.7,
+      "rss_peak_mb": 158.1,
+      "artifacts_mb": 72.5,
+      "two_tower": null,
+      "results": [
+        {
+          "scenario": "known customers",
+          "model": "recent",
+          "requests": 1000,
+          "served_by": [
+            "recent"
+          ],
+          "p50_ms": 0.88,
+          "p95_ms": 1.115,
+          "p99_ms": 1.587,
+          "mean_ms": 0.919,
+          "server_p50_ms": 0.009,
+          "server_p95_ms": 0.014,
+          "requests_per_s": 1084.8
+        },
+        {
+          "scenario": "known customers",
+          "model": "popular",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.874,
+          "p95_ms": 1.009,
+          "p99_ms": 1.39,
+          "mean_ms": 0.891,
+          "server_p50_ms": 0.007,
+          "server_p95_ms": 0.01,
+          "requests_per_s": 1118.0
+        },
+        {
+          "scenario": "unknown customers",
+          "model": "recent",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.814,
+          "p95_ms": 0.988,
+          "p99_ms": 1.468,
+          "mean_ms": 0.841,
+          "server_p50_ms": 0.007,
+          "server_p95_ms": 0.01,
+          "requests_per_s": 1185.5
+        }
+      ]
+    }
+  ],
+  "docker_image": {
+    "name": "team04-recommender",
+    "size_mb": 484.5
+  }
+}

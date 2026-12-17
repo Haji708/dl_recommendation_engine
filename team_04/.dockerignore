@@ -10,3 +10,5 @@ checkpoints
 notebooks
 report
 presentation
+data/interim
+data/features

@@ -36,13 +36,22 @@ make test
 
 ## Demo and API
 
-The API and demo page currently return a **placeholder item list**; the trained models are not connected yet.
+A FastAPI service recommends 12 articles per customer for the week after the data ends,
+with a demo page. It runs on a CPU, in Docker or without it.
 
 ```bash
-docker build -t recommender .
-docker run -p 8000:8000 recommender
+make data             # once, see Data above
+make serve-export     # artifacts/serving: popular items, each customer's recent purchases,
+                      #   + two-tower vectors if checkpoints/best_twotower.pt is present
+make serve            # demo http://127.0.0.1:8000 · API docs http://127.0.0.1:8000/docs
 ```
 
-Without Docker: `uvicorn src.serving.main:app --reload`
+Docker (CPU only, no PyTorch in the image):
 
-Demo: http://127.0.0.1:8000 · API docs: http://127.0.0.1:8000/docs
+```bash
+make serve-export && make docker-build && make docker-run   # same URLs
+```
+
+Latency, memory and size for the paper: `make latency` (native) and `make docker-latency`
+-> `runs/serving/`, `report/tables/serving_latency*.{md,tex}`.
+Models, fallbacks, API reference and limitations: [src/serving/README.md](src/serving/README.md).

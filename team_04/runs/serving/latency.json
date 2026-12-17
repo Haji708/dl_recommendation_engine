@@ -1,0 +1,73 @@
+{
+  "measured_at": "2026-12-17 22:47:35",
+  "git_commit": "c5eb511",
+  "machine": {
+    "platform": "macOS-26.5",
+    "cpu": "arm",
+    "cpus": 10,
+    "python": "3.13.15"
+  },
+  "requests_per_scenario": 1000,
+  "warmup": 50,
+  "servers": [
+    {
+      "index": null,
+      "models": [
+        "recent",
+        "popular"
+      ],
+      "startup_seconds": 0.02,
+      "rss_after_load_mb": 171.1,
+      "rss_peak_mb": 171.3,
+      "artifacts_mb": 72.5,
+      "two_tower": null,
+      "results": [
+        {
+          "scenario": "known customers",
+          "model": "recent",
+          "requests": 1000,
+          "served_by": [
+            "recent"
+          ],
+          "p50_ms": 0.484,
+          "p95_ms": 0.529,
+          "p99_ms": 0.584,
+          "mean_ms": 0.492,
+          "server_p50_ms": 0.006,
+          "server_p95_ms": 0.007,
+          "requests_per_s": 2029.6
+        },
+        {
+          "scenario": "known customers",
+          "model": "popular",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.485,
+          "p95_ms": 0.523,
+          "p99_ms": 0.59,
+          "mean_ms": 0.488,
+          "server_p50_ms": 0.005,
+          "server_p95_ms": 0.006,
+          "requests_per_s": 2045.2
+        },
+        {
+          "scenario": "unknown customers",
+          "model": "recent",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.443,
+          "p95_ms": 0.467,
+          "p99_ms": 0.5,
+          "mean_ms": 0.451,
+          "server_p50_ms": 0.005,
+          "server_p95_ms": 0.007,
+          "requests_per_s": 2215.1
+        }
+      ]
+    }
+  ]
+}
