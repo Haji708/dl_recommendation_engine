@@ -1,5 +1,13 @@
 """Two-stage reranking module (Neural reranker and LightGBM comparison)."""
 from .candidates import generate_fallback_candidates
+from .compare import (
+    compare_runs,
+    evaluate_predictions,
+    evaluate_user_slices,
+    load_run_logs,
+    predictions_frame_to_dict,
+    top_k_overlap,
+)
 from .config import DEFAULT_CONFIG, RankingPaths, load_config
 from .features import (
     CATEGORICAL_COLS,
@@ -35,6 +43,7 @@ from .neural_dataset import (
     iter_row_batches,
     prepare_neural_data,
 )
+from .train import run_inference, run_training
 
 # Lazily loaded so importing src.ranking does not load PyTorch in LightGBM-only runs.
 _NEURAL_EXPORTS = (
@@ -84,6 +93,14 @@ __all__ = [
     "prepare_neural_data",
     "iter_row_batches",
     "iter_group_batches",
+    "evaluate_predictions",
+    "evaluate_user_slices",
+    "predictions_frame_to_dict",
+    "top_k_overlap",
+    "load_run_logs",
+    "compare_runs",
+    "run_training",
+    "run_inference",
     *_NEURAL_EXPORTS,
 ]
 

@@ -8,3 +8,8 @@ matplotlib==3.11.2
 pytest==9.2.0
 kaggle==2.2.5
 six==1.17.0
+
+# Ranking module (on a CUDA GPU server, install the matching CUDA torch wheel if needed)
+lightgbm==4.7.0
+scipy==1.18.1
+torch>=2.5,<3

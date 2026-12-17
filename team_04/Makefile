@@ -24,3 +24,23 @@ pipeline:       ## tests -> dev -> full -> eda, logged to data/logs/pipeline.log
 # ---------- tests ----------
 test:
 	$(PY) -m pytest -q
+
+# ---------- ranking module ----------
+.PHONY: rank-dev rank-lgbm rank-neural rank-compare rank-compare-dev
+
+rank-dev:       ## train LightGBM + Neural on dev sample and compare on val
+	$(PY) -m src.ranking.train --model lightgbm --variant dev
+	$(PY) -m src.ranking.train --model neural --variant dev --device auto
+	$(PY) -m src.ranking.compare --variant dev --split val
+
+rank-lgbm:      ## train LightGBM lambdarank on full ranker_train -> val
+	$(PY) -m src.ranking.train --model lightgbm --variant full
+
+rank-neural:    ## train Neural DIN+DCNv2 (listnet) on full ranker_train -> val
+	$(PY) -m src.ranking.train --model neural --variant full --device auto
+
+rank-compare:   ## generate full val LightGBM vs Neural tables and figure
+	$(PY) -m src.ranking.compare --variant full --split val
+
+rank-compare-dev:
+	$(PY) -m src.ranking.compare --variant dev --split val
