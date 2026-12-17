@@ -1,0 +1,20 @@
+{
+  "n_customers": 1371981,
+  "n_items": 105543,
+  "item_feat_cardinalities": [
+    133,
+    20,
+    31,
+    51,
+    9,
+    21,
+    300,
+    11,
+    6,
+    58,
+    22
+  ],
+  "price_bucket_cardinality": 8,
+  "n_age_buckets": 6,
+  "n_club_buckets": 5
+}
