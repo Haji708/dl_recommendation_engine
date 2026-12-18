@@ -259,20 +259,21 @@ Neural & 0.0293 & 88\,s & 11\,s \\
 \end{frame}
 
 % 9 ------------------------------------------------------------------------------------------
-\begin{frame}{Results: +26\% over the strongest baseline}
+\begin{frame}{Results: +26\% on val, +29\% on the test week}
 \begin{columns}[c]
 \begin{column}{0.62\textwidth}
 \includegraphics[width=\linewidth]{results_map.png}
 \end{column}
 \begin{column}{0.36\textwidth}
 \begin{itemize}
+\small
 \item the customer's own \textbf{recent purchases} are a strong baseline: 3.7$\times$ last week's best sellers
 \item the two-tower \textbf{alone} is 3$\times$ weaker than that lookup
 \item the full two-stage model: \textbf{0.0306}, +26\%
 \end{itemize}
 \vspace{2mm}
-\textbf{Test week} (touched once):\\
-\todo{blend vs recent, MAP@12}
+\textbf{Test week} (scored once, frozen on val):\\
+blend \textbf{0.0316} vs recent 0.0245: \textbf{+29\%}
 \end{column}
 \end{columns}
 \end{frame}
@@ -401,7 +402,7 @@ unknown $\to$ popular & 0.44 & 0.47 & 0.83 & 0.96 \\
 \small
 \begin{itemize}
 \item a two-stage recommender on 31.8M purchases, evaluated without leakage against strong baselines
-\item \textbf{MAP@12 0.0306} on val, \textbf{+26\%} over recent purchases
+\item \textbf{MAP@12 0.0306} on val (+26\%) and \textbf{0.0316} on test (\textbf{+29\%}) over recent purchases
 \item a CPU product: 485\,MB image, $\approx$1\,ms per request, an answer for every customer
 \end{itemize}
 \end{column}

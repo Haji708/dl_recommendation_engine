@@ -56,8 +56,8 @@ reranker training, validation and a test week touched once, against popularity a
 recent-purchase baselines, with MAP@12, NDCG@12, Recall@$K$ and per-group cold-start results.
 On the validation week the two-stage model reaches a MAP@12 of 0.0306, 26\% above the
 strongest baseline, the customer's own recent purchases (0.0243); the two-tower alone reaches
-0.0081, and its value is as a source of candidates. \todo{test-week MAP@12 of the chosen model
-and of the baseline, once.}
+0.0081, and its value is as a source of candidates. On the test week, scored once with every
+choice frozen on val, the two-stage model reaches 0.0316 against 0.0245 (+29\%).
 The product is a FastAPI service in a 485\,MB CPU Docker image without PyTorch: user and item
 vectors are exported offline, a request is answered in about 1\,ms at the 95th percentile, and
 customers the retriever cannot serve fall back to their recent purchases or to popular items.
@@ -395,16 +395,23 @@ process, and sizes come from the export manifest.
 \label{sec:results}
 
 \subsection{Overall accuracy}
-Table~\ref{tab:eval_results} lists the models on the validation week; the numbers are
+Table~\ref{tab:eval_results} lists the models on the validation and the test week; the numbers are
 generated from the tracked run logs. Among the baselines, the customer's own recent purchases
 reach a MAP@12 of 0.0243, 3.7 times the 0.0066 of last week's best sellers, and best sellers
 counted over 26 weeks fall to 0.0027: what sold last week predicts next week far better than
 what sold over half a year, in line with the drift visible in Fig.~\ref{fig:weekly}. The
 two-stage model (Table~\ref{tab:ranking}) reaches 0.0306, 26\% above the recent-purchase
-baseline, while the two-tower's own top 12 reach only 0.0081. \todo{test week: the frozen
-blend and the baselines, scored once.}
+baseline, while the two-tower's own top 12 reach only 0.0081. The test week was scored once,
+after every choice had been frozen on val (LightGBM with 309 trees, the neural reranker after one
+epoch, blend weight 0.8): the blend reaches 0.0316 against 0.0245 for recent purchases, +29\%,
+so the gain holds on unseen data. LightGBM alone also scores 0.0316 on test (0.03162 against
+0.03160, with the same Recall@12): the two are tied, and the blend is the final model only
+because it was chosen on val. Last week's best sellers rise to 0.0088 on test and pass the
+two-tower's own top 12 (0.0070), which again shows that the retriever is useful as a source of
+candidates rather than on its own.
 
-\input{tables/eval_results.tex}
+{\let\small\footnotesize % generated table, one column wide
+\input{tables/eval_results.tex}}
 
 \subsection{Retrieval}
 Table~\ref{tab:pool} shows how many of the val week's purchases each candidate source contains.
@@ -535,8 +542,8 @@ service fits the smallest cloud instances, with no GPU at serving time.
 retail: the baseline is a lookup, yet it multiplies the MAP@12 of popularity by 3.7. As warned
 by~\cite{dacrema2019}, we report it next to every neural model. On its own, our two-tower
 retriever is three times weaker than this lookup; only as one of two candidate sources, with a
-reranker that sees repurchase features, does the system beat it, by 26\% on val.
-\todo{and on test.}
+reranker that sees repurchase features, does the system beat it, by 26\% on val and by 29\%
+on the test week.
 
 \emph{Freshness.} Popularity over one week beats popularity over 26 weeks by 2.4 times, and old
 purchases do not help customers who have been away for half a year. Recommendations must be
@@ -570,7 +577,7 @@ leak-free, time-based protocol against strong baselines, and deployed it as a CP
 a demo page: a 485\,MB Docker image without PyTorch that answers in about 1\,ms and has an
 answer for every customer, known or new. On the validation week the two-stage model improves
 MAP@12 by 26\% over the customer's own recent purchases, the strongest baseline.
-\todo{test result, one sentence.} Next steps are using images and descriptions for new
+On the test week, scored once, the gain is 29\% (MAP@12 0.0316 against 0.0245). Next steps are using images and descriptions for new
 articles, serving the reranked lists from a nightly batch job, and refreshing the exported
 vectors daily.
 
@@ -579,8 +586,13 @@ vectors daily.
 Training ran on the AI Academy's A100 GPUs (Hyperstack) provided for the course. We used
 Python, polars, PyTorch, LightGBM, FAISS, FastAPI and Docker. \emph{AI assistance:}
 I.~Aghazada used Claude (Anthropic) to help write the serving code, its tests and benchmark,
-and to draft this report; every line and number was reviewed, run and checked by the authors.
-\todo{each member: which AI tools you used and for what, or that you used none.}
+and to draft this report. M.~Mammadli used Claude Code and Gemini to help develop the
+evaluation module (metrics, baselines, slices, command line, tests and plots). I.~Hajiyev used
+Gemini to help draft and debug helper scripts and notebooks (candidate merging, the test refit
+and scoring, the test deliverables) and to fix import and checkpoint-loading errors.
+S.~Aliyev and K.~Sakhrayev used AI assistants to help draft and debug parts of the ranking and
+data code and their documentation. In every case the module owner reviewed, ran and verified
+all code, formulas, tests and reported numbers.
 
 % ---------------------------------------------------------------------------------------------
 \begin{thebibliography}{99}
