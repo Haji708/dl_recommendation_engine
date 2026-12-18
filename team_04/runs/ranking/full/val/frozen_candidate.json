@@ -1,0 +1,51 @@
+{
+  "frozen_at_utc": "2026-12-18T14:55:54.699607+00:00",
+  "variant": "full",
+  "train_split": "ranker_train",
+  "val_split": "val",
+  "candidate_source": "merged_quota_tt_fb",
+  "merge_quota": {
+    "fb_quota": 100,
+    "tt_quota": 50,
+    "max_candidates": 150,
+    "rrf_k": 60.0
+  },
+  "blend": {
+    "method": "rrf",
+    "weight_a": 0.8,
+    "rrf_k": 60.0,
+    "sweep": [
+      {
+        "weight_a": 0.7,
+        "map@12": 0.03053532120730267,
+        "ndcg@12": 0.04460990334257852,
+        "recall@12": 0.06051758923383301
+      },
+      {
+        "weight_a": 0.75,
+        "map@12": 0.030578923841281174,
+        "ndcg@12": 0.044650383017197495,
+        "recall@12": 0.06051758923383301
+      },
+      {
+        "weight_a": 0.8,
+        "map@12": 0.03059133695776479,
+        "ndcg@12": 0.04465815748098466,
+        "recall@12": 0.06051758923383301
+      },
+      {
+        "weight_a": 0.85,
+        "map@12": 0.030576702935817716,
+        "ndcg@12": 0.044638370964711585,
+        "recall@12": 0.06051758923383301
+      },
+      {
+        "weight_a": 0.9,
+        "map@12": 0.030511836965849158,
+        "ndcg@12": 0.04458184401818266,
+        "recall@12": 0.06051758923383301
+      }
+    ]
+  },
+  "predictions_val": "/home/haji708/Desktop/dl_recommendation_engine/team_04/data/predictions/ranking/blend_rrf_locked_val.parquet"
+}

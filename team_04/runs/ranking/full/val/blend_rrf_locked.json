@@ -1,0 +1,86 @@
+{
+  "run_name": "blend_rrf_locked",
+  "timestamp_utc": "2026-12-18T14:55:54.699006+00:00",
+  "variant": "full",
+  "model_family": "ensemble",
+  "objective_or_loss": "rrf(w=0.80)",
+  "eval_split": "val",
+  "candidate_source": "merged_quota_tt_fb",
+  "predictions_path": "/home/haji708/Desktop/dl_recommendation_engine/team_04/data/predictions/ranking/blend_rrf_locked_val.parquet",
+  "n_exported_rows": 864228,
+  "timings": {
+    "train_sec": 0.0,
+    "predict_sec": 0.0
+  },
+  "metrics": {
+    "n_users": 72019,
+    "n_users_with_preds": 72019,
+    "map@12": 0.03059133695776479,
+    "ndcg@12": 0.04465815748098466,
+    "recall@12": 0.06051758923383301
+  },
+  "slices": {
+    "activity_bucket": {
+      "0": {
+        "n": 5395,
+        "n_pairs": 16510,
+        "map@12": 0.00883154339020663,
+        "ndcg@12": 0.01604062257158036,
+        "recall@12": 0.02627122266629518
+      },
+      "1-4": {
+        "n": 4271,
+        "n_pairs": 10531,
+        "map@12": 0.03972194684960409,
+        "ndcg@12": 0.05092004969501903,
+        "recall@12": 0.06682213985187528
+      },
+      "5-19": {
+        "n": 14465,
+        "n_pairs": 37844,
+        "map@12": 0.032619023660270474,
+        "ndcg@12": 0.04534935463715053,
+        "recall@12": 0.06234376864004124
+      },
+      "20+": {
+        "n": 47888,
+        "n_pairs": 163025,
+        "map@12": 0.03161595196146472,
+        "ndcg@12": 0.04711490849013397,
+        "recall@12": 0.06326184096352346
+      }
+    },
+    "is_cold_user": {
+      "true": {
+        "n": 5395,
+        "n_pairs": 16510,
+        "map@12": 0.00883154339020663,
+        "ndcg@12": 0.01604062257158036,
+        "recall@12": 0.02627122266629518
+      },
+      "false": {
+        "n": 66624,
+        "n_pairs": 211400,
+        "map@12": 0.032353375957179,
+        "ndcg@12": 0.04697551460208544,
+        "recall@12": 0.06329075127201547
+      }
+    },
+    "is_cold_user_window": {
+      "true": {
+        "n": 12094,
+        "n_pairs": 37734,
+        "map@12": 0.01220282419756085,
+        "ndcg@12": 0.020809991914314076,
+        "recall@12": 0.03188159840148818
+      },
+      "false": {
+        "n": 59925,
+        "n_pairs": 190176,
+        "map@12": 0.034302487117496075,
+        "ndcg@12": 0.04947116898475256,
+        "recall@12": 0.0662968745592629
+      }
+    }
+  }
+}
