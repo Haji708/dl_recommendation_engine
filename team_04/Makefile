@@ -97,3 +97,7 @@ docker-latency: ## latency/memory of the container -> runs/serving/latency_docke
 
 report:         ## report/report.pdf (IEEE); needs tectonic (brew install tectonic)
 	cd report && tectonic -X compile report.tex
+
+slides:         ## presentation/presentation.pdf: charts from runs/, then the deck (needs tectonic)
+	$(PY) presentation/make_figures.py
+	cd presentation && tectonic -X compile presentation.tex

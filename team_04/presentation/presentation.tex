@@ -1,0 +1,428 @@
+% Slides for the 15-minute defence. Build from team_04/:  make slides
+% Charts: python presentation/make_figures.py (reads runs/); data figures come from report/figures.
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}
+\else
+  \usepackage{fontspec}
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+    ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\fi
+\usepackage{booktabs,tikz,graphicx}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+\graphicspath{{figures/}{../report/figures/}}
+
+\definecolor{ink}{HTML}{191919}
+\definecolor{ink2}{HTML}{666666}
+\definecolor{accent}{HTML}{257DE0}
+\definecolor{orange}{HTML}{F47230}
+\definecolor{soft}{HTML}{F3F6FA}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{item}{fg=accent}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}{\raisebox{0.15ex}{\scriptsize$\blacktriangleright$}}
+\setbeamertemplate{frametitle}{\vspace*{4mm}\insertframetitle\par\vspace{-1mm}{\color{accent}\rule{18mm}{1.2pt}}}
+\setbeamertemplate{footline}{\hfill{\color{ink2}\scriptsize Team 04 \quad \insertframenumber/\inserttotalframenumber}\hspace*{4mm}\vspace*{3mm}}
+
+\newcommand{\stat}[1]{{\color{accent}\fontsize{21}{23}\selectfont\bfseries #1}}
+\newcommand{\sub}[1]{{\color{ink2}\small #1}}
+\newcommand{\todo}[1]{{\color{red}\bfseries[TODO: #1]}}
+
+\begin{document}
+
+% 1 ------------------------------------------------------------------------------------------
+\begin{frame}[plain]
+\vspace*{10mm}
+{\color{accent}\small DLE-AI-202 Final Project \quad·\quad Track 3: Industry product}\\[4mm]
+{\fontsize{24}{28}\selectfont\bfseries A two-stage neural recommender\\for fashion retail}\\[3mm]
+{\large From a two-tower retriever to a 1\,ms API, on 31.8M H\&M purchases}\\[12mm]
+\textbf{Team 04}\quad Aghazada, Ibrahim · Aliyev, Sahib · Hajiyev, Ilham · Mammadli, Mahammad · Sakhrayev, Khizri\\[2mm]
+\sub{AI Academy, National AI Center · Baku · 20 December 2026}\\[2mm]
+\sub{\texttt{github.com/Haji708/dl\_recommendation\_engine} (tag \texttt{v1.0-final})}
+\end{frame}
+
+% 2 ------------------------------------------------------------------------------------------
+\begin{frame}{The user and the problem}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\small
+\textbf{User:} the recommendation team of an online fashion shop.\\[3mm]
+\textbf{Task:} for every customer, the \textbf{12 articles} they will buy next week.\\[3mm]
+\textbf{Constraints:}
+\begin{itemize}
+\item fast enough for a page request
+\item an answer for \emph{every} customer, also new ones
+\item runs on a CPU
+\end{itemize}
+\vspace{2mm}
+\textbf{Metric:} MAP@12, as in the H\&M Kaggle competition; NDCG@12, Recall@$K$.
+\end{column}
+\begin{column}{0.56\textwidth}
+\includegraphics[width=\linewidth]{data_weekly_transactions.png}\\
+\sub{Weekly purchases, Sep 2018 -- Sep 2020: sales peaks, a 3$\times$ swing, and the three target weeks.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 3 ------------------------------------------------------------------------------------------
+\begin{frame}{Why it is hard}
+\begin{columns}[T]
+\begin{column}{0.32\textwidth}
+\textbf{Scale}\\[2mm]
+\stat{1.37M}\\ customers\\[2mm]
+\stat{105k}\\ articles\\[3mm]
+\sub{Scoring every pair per request is out of the question: a cheap first stage must shortlist.}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{Skew and drift}\\[2mm]
+\stat{18.6\%}\\ of purchases on the top 1\% of articles\\[2mm]
+\stat{9}\\ purchases by the median customer in two years\\[3mm]
+\sub{Last week's best sellers beat 26-week ones by 2.4$\times$.}
+\end{column}
+\begin{column}{0.32\textwidth}
+\textbf{Cold start} \sub{(val week)}\\[2mm]
+\stat{7.5\%}\\ of buyers never bought before\\[2mm]
+\stat{16.8\%}\\ none in the last 26 weeks\\[3mm]
+\sub{5\% of purchased pairs are articles never sold before.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 4 ------------------------------------------------------------------------------------------
+\begin{frame}{A leak-free, time-based protocol}
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm, wk/.style={draw=white, line width=1pt, minimum height=11mm, align=center, font=\small, text=white}]
+  \node[wk, fill=ink2!60, minimum width=34mm] (h) at (0,0) {history: 26 weeks\\before the cutoff $C$};
+  \node[wk, fill=accent!70, minimum width=26mm, right=0mm of h] (rt) {ranker\_train\\09-02 -- 09-08};
+  \node[wk, fill=accent, minimum width=26mm, right=0mm of rt] (va) {val\\09-09 -- 09-15};
+  \node[wk, fill=orange, minimum width=26mm, right=0mm of va] (te) {test\\09-16 -- 09-22};
+  \node[wk, fill=ink, minimum width=22mm, right=0mm of te] (se) {serve\\from 09-23};
+  \node[below=1mm of rt, font=\footnotesize, text=ink2, align=center] {fit rerankers};
+  \node[below=1mm of va, font=\footnotesize, text=ink2, align=center] {every choice};
+  \node[below=1mm of te, font=\footnotesize, text=ink2, align=center] {touched once};
+  \node[below=1mm of se, font=\footnotesize, text=ink2, align=center] {the API};
+\end{tikzpicture}
+\vspace{3mm}
+\small
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\begin{itemize}
+\item every input uses only $t < C$: history, features, sequences
+\item retriever trained once, on the 26 weeks before 2020-09-02
+\item rerankers fitted on ranker\_train labels, tuned on val
+\end{itemize}
+\end{column}
+\begin{column}{0.47\textwidth}
+\begin{itemize}
+\item a shared guard refuses training-week evaluation; test needs \texttt{--confirm-test}
+\item metrics averaged over \emph{all} buyers of the week (72,019 in val), cold ones included
+\item one data interface for all five modules
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 5 ------------------------------------------------------------------------------------------
+\begin{frame}{System overview}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw=ink2, rounded corners=2pt, align=center, font=\small, minimum height=12mm,
+              minimum width=20mm, inner sep=3pt, fill=white},
+  hl/.style={box, draw=accent, line width=1pt},
+  arr/.style={-Latex, thick, color=ink2},
+  lane/.style={draw=ink2!50, dashed, rounded corners=4pt, inner sep=6pt}]
+  \node[box] (data) {H\&M purchases\\31.8M rows};
+  \node[box, right=5mm of data] (split) {Time splits,\\features ($t < C$)};
+  \node[hl, right=5mm of split] (tt) {\textbf{Two-tower}\\retriever};
+  \node[box, right=5mm of tt] (cand) {Candidates:\\two-tower 50\\+ heuristic 100};
+  \node[hl, right=5mm of cand] (rr) {\textbf{Rerankers}\\LightGBM + DIN /\\DCN-V2, blended};
+  \node[box, right=5mm of rr] (top) {Top 12\\MAP@12};
+  \draw[arr] (data) -- (split); \draw[arr] (split) -- (tt); \draw[arr] (tt) -- (cand);
+  \draw[arr] (cand) -- (rr); \draw[arr] (rr) -- (top);
+  \node[box, below=17mm of split] (req) {Request\\\texttt{customer\_id}};
+  \node[box, right=5mm of req] (look) {FastAPI\\ID lookup};
+  \node[hl, right=5mm of look] (faiss) {User vector\\FAISS search};
+  \node[box, right=5mm of faiss] (fb) {Fallback:\\recent purchases,\\popular};
+  \node[box, right=5mm of fb] (resp) {12 articles\\p95 $\approx$ 1\,ms};
+  \draw[arr] (req) -- (look); \draw[arr] (look) -- (faiss); \draw[arr] (faiss) -- (fb); \draw[arr] (fb) -- (resp);
+  \draw[arr, dashed, color=accent] (tt.south) -- node[pos=0.45, left=3pt, font=\footnotesize, align=right, text=accent] {export vectors\\offline} (faiss.north);
+  \begin{scope}[on background layer]
+    \node[lane, fit=(data)(top)] (off) {};
+    \node[lane, fit=(req)(resp)] (on) {};
+  \end{scope}
+  \node[font=\footnotesize\itshape, text=ink2, anchor=south west] at (off.north west) {Offline: one 20\,GB A100 MIG slice};
+  \node[font=\footnotesize\itshape, text=ink2, anchor=north west] at (on.south west) {Online: CPU container (FastAPI, numpy, FAISS; no PyTorch)};
+\end{tikzpicture}}
+\end{frame}
+
+% 6 ------------------------------------------------------------------------------------------
+\begin{frame}{Stage 1: the two-tower retriever}
+\begin{columns}[T]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[f/.style={draw=ink2, rounded corners=2pt, font=\scriptsize, align=center, minimum width=16mm, minimum height=7mm, fill=soft},
+  m/.style={draw=accent, line width=0.8pt, rounded corners=2pt, font=\scriptsize, align=center, minimum width=33mm, minimum height=7mm},
+  arr/.style={-Latex, color=ink2}]
+  \node[f] (c) at (0,0) {customer ID\\64};
+  \node[f, right=1mm of c] (h) {last 50 buys\\16};
+  \node[f, below=1mm of c] (a) {age\\4};
+  \node[f, right=1mm of a] (k) {club\\4};
+  \node[m, above=6mm of $(c)!0.5!(h)$] (um) {MLP 88 $\to$ 256 $\to$ 64, $L_2$};
+  \draw[arr] ($(c)!0.5!(h)$) ++(0,3.5mm) -- (um);
+  \node[f, right=5mm of h] (i) {article ID\\64};
+  \node[f, right=1mm of i] (p) {price\\16};
+  \node[f, anchor=north, minimum width=33mm] (at) at ($(i.south)!0.5!(p.south) + (0,-1mm)$) {11 attributes $\times$ 16};
+  \node[m, above=6mm of $(i)!0.5!(p)$] (im) {MLP 256 $\to$ 256 $\to$ 64, $L_2$};
+  \draw[arr] ($(i)!0.5!(p)$) ++(0,3.5mm) -- (im);
+  \node[draw=accent, fill=accent, text=white, circle, inner sep=1.5pt, font=\small\bfseries, above=6mm of $(um)!0.5!(im)$] (dot) {$\mathbf{u}^{\!\top}\mathbf{v}$};
+  \draw[arr] (um) -- (dot); \draw[arr] (im) -- (dot);
+  \node[font=\footnotesize, text=ink2, below=1mm of a, xshift=10mm] {user tower};
+  \node[font=\footnotesize, text=ink2, below=1mm of at] {item tower};
+\end{tikzpicture}\\[3mm]
+\sub{History: recency-weighted mean ($e^{-0.1d}$) mixed 0.75 / 0.25 with the newest article; dropout 0.2 on the customer ID.}
+\end{column}
+\begin{column}{0.43\textwidth}
+\small
+\textbf{Training}
+\begin{itemize}
+\item in-batch softmax, $\tau = 0.1$, batch 4096; same-item and same-customer pairs masked
+\item logQ correction ($0.5 \log q$) against popularity bias
+\item AdamW, bf16, early stop on val Recall@100: best epoch 11 of 14, $\approx$80\,s per epoch
+\end{itemize}
+\vspace{2mm}
+\textbf{Size:} 96.4M parameters, \textbf{91\%} of them the customer-ID table\\
+$\Rightarrow$ only customers seen in training get a vector (738,405).
+\end{column}
+\end{columns}
+\end{frame}
+
+% 7 ------------------------------------------------------------------------------------------
+\begin{frame}{Candidates: the retriever is complementary, not sufficient}
+\begin{columns}[c]
+\begin{column}{0.58\textwidth}
+\includegraphics[width=\linewidth]{pool_recall.png}
+\end{column}
+\begin{column}{0.40\textwidth}
+\begin{itemize}
+\item alone, the two-tower finds \textbf{5.3\%} of next week's purchases in its top 100
+\item heuristics (repurchases, favourite-group and global best sellers) find \textbf{12.6\%}
+\item fused by reciprocal rank fusion: \textbf{14.4\%}, a relative gain of 14\%
+\end{itemize}
+\vspace{2mm}
+\sub{This pool of at most 150 articles bounds what any reranker can reach.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 8 ------------------------------------------------------------------------------------------
+\begin{frame}{Stage 2: two rerankers, same candidates and 64 features}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\textbf{LightGBM LambdaRank}
+\begin{itemize}
+\item optimises NDCG@12 directly; 63 leaves, lr 0.05
+\item early stopping $\Rightarrow$ 309 trees
+\end{itemize}
+\vspace{2mm}
+\textbf{Neural: DIN + DCN-V2}
+\begin{itemize}
+\item target attention over the last 50 purchases, the candidate as query
+\item 2 cross layers $\parallel$ MLP (128, 64), ListNet loss
+\end{itemize}
+\vspace{2mm}
+\textbf{Blend:} weighted reciprocal rank fusion, 0.8 LightGBM + 0.2 neural, chosen on val
+\end{column}
+\begin{column}{0.48\textwidth}
+\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+val week & MAP@12 & train & predict \\
+\midrule
+LightGBM & 0.0305 & 45\,s & 23\,s \\
+Neural & 0.0293 & 88\,s & 11\,s \\
+\textbf{Blend} & \textbf{0.0306} & & \\
+\bottomrule
+\end{tabular}\\[4mm]
+\small
+\begin{itemize}
+\item features: retrieval rank and score, popularity and momentum, repurchase and taxonomy affinity, price, age, membership; all from $t < C$
+\item the two agree on only \textbf{57\%} of their top 12, yet score alike: the blend gains little
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 9 ------------------------------------------------------------------------------------------
+\begin{frame}{Results: +26\% over the strongest baseline}
+\begin{columns}[c]
+\begin{column}{0.62\textwidth}
+\includegraphics[width=\linewidth]{results_map.png}
+\end{column}
+\begin{column}{0.36\textwidth}
+\begin{itemize}
+\item the customer's own \textbf{recent purchases} are a strong baseline: 3.7$\times$ last week's best sellers
+\item the two-tower \textbf{alone} is 3$\times$ weaker than that lookup
+\item the full two-stage model: \textbf{0.0306}, +26\%
+\end{itemize}
+\vspace{2mm}
+\textbf{Test week} (touched once):\\
+\todo{blend vs recent, MAP@12}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 10 -----------------------------------------------------------------------------------------
+\begin{frame}{Who gains? Every customer group}
+\begin{columns}[c]
+\begin{column}{0.62\textwidth}
+\includegraphics[width=\linewidth]{groups_map.png}
+\end{column}
+\begin{column}{0.36\textwidth}
+\begin{itemize}
+\item ahead of the baselines in \textbf{every} activity group
+\item largest relative gain for customers away 26 weeks: \textbf{0.0122} vs 0.0074; stale purchases do not help, group best sellers do
+\item customers without any history remain the hardest: 0.0088
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 11 -----------------------------------------------------------------------------------------
+\begin{frame}{The product: a demo for any customer}
+\begin{columns}[c]
+\begin{column}{0.64\textwidth}
+\includegraphics[width=\linewidth]{demo.png}
+\end{column}
+\begin{column}{0.34\textwidth}
+\small
+\begin{itemize}
+\item a real customer: bought jeggings $\Rightarrow$ jeggings and skinny jeans in new colours
+\item \emph{bought before} marks repeats
+\item \textbf{New customer}: unknown ID $\Rightarrow$ popular fallback, never an error
+\item switch model: two-tower, recent, popular
+\end{itemize}
+\vspace{2mm}
+\sub{Live: \texttt{make docker-run}}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 12 -----------------------------------------------------------------------------------------
+\begin{frame}{Deployment note}
+\begin{columns}[T]
+\begin{column}{0.52\textwidth}
+\textbf{Latency}, ms, 1000 sequential requests, $k = 12$\\[1mm]
+\scriptsize
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{native} & \multicolumn{2}{c}{Docker} \\
+model & p50 & p95 & p50 & p95 \\
+\midrule
+two-tower (exact) & 0.96 & 1.13 & 1.86 & 2.19 \\
+two-tower (HNSW) & 0.67 & 0.73 & & \\
+recent & 0.49 & 0.54 & 0.87 & 1.06 \\
+unknown $\to$ popular & 0.44 & 0.47 & 0.83 & 0.96 \\
+\bottomrule
+\end{tabular}\\[2mm]
+\normalsize
+\sub{MacBook Air (Apple silicon), one worker. HNSW keeps only 97.9\% of the exact top 12, so the exact index stays.}
+\end{column}
+\begin{column}{0.44\textwidth}
+\small
+\textbf{Size}
+\begin{itemize}
+\item model: 96.4M params, 1.16\,GB checkpoint
+\item served: 119\,MB of vectors, 191\,MB of artifacts
+\item Docker image \textbf{485\,MB}, no PyTorch
+\end{itemize}
+\textbf{Memory}: \textbf{$\approx$330\,MB} RAM; starts in 0.15\,s\\[2mm]
+\textbf{Cost}: one CPU process, no GPU at serving time; the export takes $<$10\,s
+\end{column}
+\end{columns}
+\end{frame}
+
+% 13 -----------------------------------------------------------------------------------------
+\begin{frame}{Served = evaluated, and reproducible}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\textbf{What the API returns is what we evaluated}
+\begin{itemize}
+\item served \emph{recent} and \emph{popular} lists = the evaluation baselines: 0 mismatches (tests)
+\item served two-tower top 12 = the retrieval module's evaluation for \textbf{98.1\%} of val buyers; 99.7\% the same 12 articles (fp16 near-ties)
+\item exact FAISS search = brute force (tests)
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\textbf{Reproducible}
+\begin{itemize}
+\item \texttt{make data} $\to$ \texttt{make serve-export} $\to$ \texttt{make docker-build}
+\item every evaluation writes a JSON run log under \texttt{runs/}; tables and these charts are generated from them
+\item seeds fixed to 42, pinned \texttt{requirements.txt}
+\item unit tests for every module
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 14 -----------------------------------------------------------------------------------------
+\begin{frame}{What we learned, and the limits}
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\textbf{Lessons}
+\begin{itemize}
+\item report the simple baseline: a lookup of recent purchases beat our first neural model by 3$\times$
+\item neural retrieval earns its place as a \emph{second} candidate source
+\item on tabular features, boosted trees still edge out the neural reranker
+\item freshness matters more than history length
+\end{itemize}
+\end{column}
+\begin{column}{0.48\textwidth}
+\textbf{Limitations}
+\begin{itemize}
+\item one retailer, offline, single weeks and seed, no confidence intervals
+\item planned ablations (ID-only towers, logQ off, BCE vs ListNet) not in the tracked runs
+\item rerankers not served online: a nightly batch job is the next step
+\item new customers only see best sellers; images unused
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+% 15 -----------------------------------------------------------------------------------------
+\begin{frame}{Conclusion}
+\begin{columns}[T]
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+\item a two-stage recommender on 31.8M purchases, evaluated without leakage against strong baselines
+\item \textbf{MAP@12 0.0306} on val, \textbf{+26\%} over recent purchases
+\item a CPU product: 485\,MB image, $\approx$1\,ms per request, an answer for every customer
+\end{itemize}
+\end{column}
+\begin{column}{0.54\textwidth}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ll}
+\toprule
+Member & Module \\
+\midrule
+Sakhrayev, Khizri & data, splits, EDA \\
+Hajiyev, Ilham & two-tower retrieval \\
+Aliyev, Sahib & rerankers and blend \\
+Mammadli, Mahammad & evaluation, baselines \\
+Aghazada, Ibrahim & serving, Docker, paper, slides \\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\vspace{8mm}
+\centering{\Large\bfseries Thank you. Questions?}
+\end{frame}
+
+\end{document}
