@@ -69,6 +69,10 @@ async function init() {
   if (h.status !== "ok") { $("info").textContent = "No serving artifacts: run `make serve-export` and restart."; return; }
   for (const m of h.models) $("model").append(new Option(m.replace("_", "-"), m, false, m === h.default_model));
   samples = (await (await fetch("/customers/sample")).json()).customer_ids;
+  // Shareable links: /?customer_id=…&model=… opens that customer directly.
+  const p = new URLSearchParams(location.search);
+  if (p.get("model") && h.models.includes(p.get("model"))) $("model").value = p.get("model");
+  if (p.get("customer_id")) { $("cid").value = p.get("customer_id"); $("f").requestSubmit(); }
 }
 
 $("random").onclick = () => { $("cid").value = samples[Math.floor(Math.random() * samples.length)] || ""; $("f").requestSubmit(); };

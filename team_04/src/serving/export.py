@@ -60,6 +60,11 @@ def _git_commit() -> str | None:
         return None
 
 
+def _float(x) -> float | None:
+    """A JSON-safe float from a python, numpy or torch scalar."""
+    return None if x is None else float(x.item() if hasattr(x, "item") else x)
+
+
 def _save(out: Path, name: str, array: np.ndarray) -> dict:
     path = out / name
     np.save(path, array)
@@ -157,8 +162,10 @@ def build_two_tower(out: Path, split: str, variant: str, checkpoint: Path, kwarg
     from src.data import api
 
     t0 = time.time()
-    model_kwargs = json.loads(kwargs_path.read_text())
-    ckpt = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    # mmap: the file also holds the optimizer state (about 2/3 of its 1.1 GB), which we never read
+    ckpt = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    # The training notebook stores the constructor arguments in the checkpoint; older ones did not.
+    model_kwargs = ckpt.get("model_kwargs") or json.loads(kwargs_path.read_text())
     model = TwoTower(**model_kwargs)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
@@ -218,7 +225,9 @@ def build_two_tower(out: Path, split: str, variant: str, checkpoint: Path, kwarg
         "checkpoint": str(checkpoint.relative_to(ROOT) if checkpoint.is_relative_to(ROOT) else checkpoint),
         "checkpoint_mb": round(checkpoint.stat().st_size / 2**20, 1),
         "checkpoint_epoch": ckpt.get("epoch"),
-        "checkpoint_train_loss": ckpt.get("loss"),
+        "checkpoint_train_loss": _float(ckpt.get("train_loss", ckpt.get("loss"))),
+        # validation metrics the notebook recorded for this checkpoint (val split, 2020-09-09 cutoff)
+        "checkpoint_val_metrics": {k: _float(v) for k, v in (ckpt.get("val_metrics") or {}).items()},
         "train_split": train_split,
         "n_parameters": int(n_params),
         "weights_fp32_mb": round(n_params * 4 / 2**20, 1),

@@ -1,0 +1,657 @@
+% Team 04 final report. Build from team_04/: make report  (tectonic, or pdflatex twice)
+% Every [TODO: ...] renders in red; `grep -n todo report/report.tex` must be empty before v1.0-final.
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{iftex}
+\ifPDFTeX\usepackage[T1]{fontenc}\usepackage{newtxtext,newtxmath}% pdflatex / Overleaf
+\else\usepackage{fontspec}\setmainfont{texgyretermes}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]\fi % xelatex / tectonic: Times as IEEE asks
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\graphicspath{{figures/}}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+
+\title{A Two-Stage Neural Recommendation Engine for Fashion Retail}
+
+\author{
+\IEEEauthorblockN{Aghazada, Ibrahim}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Aliyev, Sahib}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Hajiyev, Ilham}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Mammadli, Mahammad}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+\and
+\IEEEauthorblockN{Sakhrayev, Khizri}
+\IEEEauthorblockA{AI Academy, National AI Center\\Baku, Azerbaijan}
+}
+
+\maketitle
+
+\begin{abstract}
+A fashion retailer has to choose, for each of more than a million customers, a few articles
+out of a catalogue of over 100,000 whose assortment keeps changing: 5\% of next week's
+customer--article purchase pairs involve an article that was never sold before. We build and deploy a two-stage
+recommender on the H\&M Personalized Fashion Recommendations dataset (31.8 million purchases,
+1.37 million customers, 105,542 articles). A two-tower network with ID, purchase-history and
+content features retrieves candidates through a FAISS index, and a reranker orders them into
+a list of twelve; we compare a LightGBM LambdaRank model with a neural reranker that combines
+DIN-style attention over the purchase history with a DCN-V2 cross network. Every model trains
+on one 20\,GB A100 MIG slice and is evaluated on a strict time-based split, one week each for
+reranker training, validation and a test week touched once, against popularity and
+recent-purchase baselines, with MAP@12, NDCG@12, Recall@$K$ and per-group cold-start results.
+On the validation week the two-stage model reaches a MAP@12 of 0.0306, 26\% above the
+strongest baseline, the customer's own recent purchases (0.0243); the two-tower alone reaches
+0.0081, and its value is as a source of candidates. \todo{test-week MAP@12 of the chosen model
+and of the baseline, once.}
+The product is a FastAPI service in a 485\,MB CPU Docker image without PyTorch: user and item
+vectors are exported offline, a request is answered in about 1\,ms at the 95th percentile, and
+customers the retriever cannot serve fall back to their recent purchases or to popular items.
+Code: \url{https://github.com/Haji708/dl_recommendation_engine/tree/v1.0-final}.
+\end{abstract}
+
+\begin{IEEEkeywords}
+recommender systems, two-tower retrieval, learning to rank, approximate nearest neighbour search, model deployment
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------------------------
+\section{Introduction}
+
+An online fashion shop shows each signed-in customer a short row of suggested articles. The
+shop's recommendation team needs a service that fills that row: given a customer, return the
+articles the customer is most likely to buy next week, fast enough to sit in a page request,
+and with a sensible answer for customers it knows nothing about. We take the H\&M
+Personalized Fashion Recommendations dataset~\cite{hm2022} as a stand-in for such a shop and
+the task as it was posed there: for every customer, predict twelve articles they will buy in
+the seven days after the data ends, scored by MAP@12.
+
+Three properties of the data shape the design. \emph{Scale}: scoring all
+$1.37\text{M} \times 105\text{k}$ customer--article pairs per request is out of the question,
+so a cheap first stage must reduce the catalogue to a few candidates that a more expressive
+second stage can rank~\cite{covington2016}. \emph{Skew and drift}: the top 1\% of articles
+account for 18.6\% of all purchases, the median customer made only nine purchases in two
+years, and weekly volume swings by a factor of three with sales and seasons
+(Fig.~\ref{fig:weekly}). \emph{Cold start}: 7.5\% of next week's buyers have never bought
+before, 16.8\% have not bought within the last 26 weeks, and 5\% of the purchased pairs involve
+an article with no earlier sale (Tables~\ref{tab:data} and~\ref{tab:splits}).
+
+Our contributions are:
+\begin{itemize}
+\item a leak-free, time-based protocol with separate weeks for reranker training, validation
+and test, shared by every module through one data interface, with cold-start and activity
+slices (Section~\ref{sec:setup});
+\item a two-tower retriever with content features, trained with an in-batch softmax on a
+20\,GB GPU slice and searched with FAISS (Section~\ref{sec:retrieval});
+\item a controlled comparison of a gradient-boosted and a neural reranker on the same
+candidates and the same 64 features, with ablations (Section~\ref{sec:results});
+\item a deployed CPU product, whose served baselines are tested to be identical to the
+evaluated ones, with latency, memory and size measurements (Section~\ref{sec:deployment}).
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=9mm,
+              minimum width=24mm, inner sep=3pt, fill=white},
+  arr/.style={-Latex, thick},
+  lane/.style={draw=gray!60, dashed, rounded corners=4pt, inner sep=5pt},
+  lbl/.style={font=\footnotesize\itshape, text=gray!80!black, anchor=south west}]
+  % offline
+  \node[box] (data) {H\&M purchases\\31.8M rows};
+  \node[box, right=7mm of data] (split) {Time splits and\\features ($t < C$)};
+  \node[box, right=7mm of split] (tt) {Two-tower\\retriever};
+  \node[box, right=7mm of tt] (cand) {Candidates: top-50\\+ 100 heuristic};
+  \node[box, right=7mm of cand] (rr) {Rerankers: LightGBM\\and DIN + DCN-V2};
+  \node[box, right=7mm of rr] (top) {Top-12 per customer\\MAP@12, NDCG@12};
+  \draw[arr] (data) -- (split);
+  \draw[arr] (split) -- (tt);
+  \draw[arr] (tt) -- (cand);
+  \draw[arr] (cand) -- (rr);
+  \draw[arr] (rr) -- (top);
+  % online
+  \node[box, below=14mm of split] (req) {Request\\\code{customer\_id}};
+  \node[box, right=7mm of req] (look) {FastAPI\\ID lookup};
+  \node[box, right=7mm of look] (faiss) {User vector\\FAISS search};
+  \node[box, right=7mm of faiss] (fb) {Fallback: recent\\purchases, popular};
+  \node[box, right=7mm of fb] (resp) {12 articles\\p95 $\approx$ 1\,ms};
+  \draw[arr] (req) -- (look);
+  \draw[arr] (look) -- (faiss);
+  \draw[arr] (faiss) -- (fb);
+  \draw[arr] (fb) -- (resp);
+  \draw[arr, dashed] (tt.south) -- node[pos=0.45, left=4pt, font=\scriptsize, align=right] {export vectors\\(offline)} (faiss.north);
+  \begin{scope}[on background layer]
+    \node[lane, fit=(data)(top)] (off) {};
+    \node[lane, fit=(req)(resp)] (on) {};
+  \end{scope}
+  \node[lbl] at (off.north west) {Offline: training and evaluation on one 20\,GB A100 MIG slice};
+  \node[lbl, anchor=north west] at (on.south west) {Online: CPU container (FastAPI, numpy, FAISS; no PyTorch)};
+\end{tikzpicture}}
+\caption{System overview. Offline, the retriever's top 50 and 100 heuristic candidates narrow
+105,542 articles to at most 150 per customer, and a blend of two rerankers picks twelve.
+Online, the API looks up precomputed vectors and falls back to simpler models for customers
+the retriever cannot serve.}
+\label{fig:system}
+\end{figure*}
+
+% ---------------------------------------------------------------------------------------------
+\section{Related Work}
+
+\emph{Two-stage recommenders and two-tower retrieval.} Covington et al.~\cite{covington2016}
+split YouTube recommendation into candidate generation, a network that embeds users and items
+so that retrieval becomes a nearest-neighbour search, and a separate ranking network. Two-tower
+models trained with an in-batch softmax are the standard first stage; because popular items
+appear as in-batch negatives more often, Yi et al.~\cite{yi2019} subtract the log of each
+item's sampling probability (the logQ correction), and Huang et al.~\cite{huang2020} show the
+same embedding-based retrieval at the scale of Facebook search. Our retriever follows this
+recipe with ID, history and content features and tests the logQ correction as an ablation.
+
+\emph{Nearest-neighbour search.} FAISS~\cite{johnson2019} provides exact and approximate
+inner-product indexes; HNSW graphs~\cite{malkov2020} trade a small loss of recall for
+sub-linear search. We serve with an exact index, which reproduces the offline ranking, and
+measure HNSW as an alternative.
+
+\emph{Learning to rank.} Gradient-boosted trees with the LambdaRank objective~\cite{burges2010},
+here in LightGBM~\cite{ke2017}, are a strong default for reranking hand-built features. Neural
+rankers model the interaction between the user's history and the candidate directly:
+DIN~\cite{zhou2018} attends over past behaviour with the candidate as the query, and
+DCN-V2~\cite{wang2021} learns explicit feature crosses. ListNet~\cite{cao2007} trains such a
+network on whole candidate lists. We compare the two families on identical candidates and
+features.
+
+\emph{Baselines and evaluation.} Ferrari Dacrema et al.~\cite{dacrema2019} found that many
+neural recommenders do not beat well-tuned simple baselines, and Meng et
+al.~\cite{meng2020} show that random splits leak future information and change the ranking of
+models. We therefore evaluate on a strictly time-based split and report popularity and
+recent-purchase baselines next to every neural model.
+
+% ---------------------------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+
+\subsection{Task}
+Let $\mathcal{U}$ be the customers, $\mathcal{I}$ the articles and $(u, i, t)$ a purchase. For a
+cutoff date $C$, a model may use only the purchases with $t < C$ and must return for every
+customer $u$ an ordered list $L_u$ of twelve distinct articles. The relevant set $G_u$ holds the
+articles $u$ bought in the seven days $[C, C+7)$; several units of one article count once.
+Every model below, and the served product, follows this rule.
+
+\subsection{Baselines}
+\emph{popularity\_1w} recommends the same list to everyone: the best sellers of the seven days
+before $C$. \emph{popularity\_26w} counts sales over the 26 weeks before $C$ instead.
+\emph{recent} returns the customer's own last distinct purchases, most recent first, up to
+twelve, and fills the rest with popularity\_1w; a customer without history gets
+popularity\_1w.
+
+\subsection{Stage 1: two-tower retrieval}
+\label{sec:retrieval}
+The user tower embeds the customer ID, the last 50 purchased articles, the age bucket $a_u$
+(unknown, $<$25, 25--34, 35--44, 45--54, 55+) and the club-membership status $m_u$, with
+$64 + 16 + 4 + 4 = 88$ dimensions:
+\begin{equation}
+\mathbf{x}_u = \big[\mathbf{E}_c(u);\ \mathbf{h}_u;\ \mathbf{E}_a(a_u);\ \mathbf{E}_m(m_u)\big].
+\end{equation}
+The history $\mathbf{h}_u$ is a recency-weighted mean of the article embeddings, with weight
+$e^{-0.1 d}$ for the article bought $d$ positions before the newest (padding masked), mixed
+with the newest article's embedding $\mathbf{e}_{\text{last}}$:
+$\mathbf{h}_u = 0.75\,\bar{\mathbf{h}}_u + 0.25\,\mathbf{e}_{\text{last}}$. Dropout of 0.2 on
+the customer-ID embedding makes the tower rely on history, age and membership as well.
+The item tower embeds the article ID, eleven categorical attributes (product type and group,
+graphical appearance, colour group, perceived colour value and master colour, department,
+index, index group, section, garment group) and a price bucket $b_i$ (seven quantiles of the
+article's mean price in the history, 0 if unseen), with $64 + 12 \cdot 16 = 256$ dimensions:
+\begin{equation}
+\mathbf{x}_i = \big[\mathbf{E}_p(i);\ \mathbf{E}_f(f_1(i)); \dots;\ \mathbf{E}_f(f_{11}(i));\
+\mathbf{E}_b(b_i)\big].
+\end{equation}
+Each tower is a two-layer MLP (Linear to 256, GELU, Linear to 64) followed by $L_2$
+normalisation, giving $\mathbf{u}$ and $\mathbf{v}_i$, and the score is
+$s(u, i) = \mathbf{u}^{\top}\mathbf{v}_i$.
+
+A batch holds $B$ purchases $(u_b, i_b)$ from the training history; every other article of the
+batch serves as a negative for $u_b$:
+\begin{equation}
+\mathcal{L} = -\frac{1}{B}\sum_{b=1}^{B}\log
+\frac{\exp(s_{bb}/\tau)}{\sum_{b'=1}^{B}\exp(s_{bb'}/\tau)},\qquad s_{bb'} = s(u_b, i_{b'}),
+\end{equation}
+with temperature $\tau = 0.1$. Pairs $b' \neq b$ with the same article or the same customer
+are masked out, since they are not true negatives. The logQ correction~\cite{yi2019}
+subtracts $0.5 \log q(i_{b'})$, with $q$ the smoothed frequency of the article in the history,
+from every logit, so that best sellers are not over-promoted for being frequent negatives.
+
+The model has 96.4\,M parameters, 87.8\,M (91\%) of them in the customer-ID table. Rows of that
+table are trained only for customers who bought within the training window, which decides who
+the deployed retriever can serve (Section~\ref{sec:serving}). The articles with the highest
+score are found with an exact FAISS inner-product index~\cite{johnson2019}.
+
+\subsection{Stage 2: reranking}
+\emph{Candidates.} The retriever alone finds too few of the purchases
+(Section~\ref{sec:results}), so stage 2 ranks the union of two sources: the first 100 of a
+heuristic generator (the customer's recent purchases, best sellers of the customer's favourite
+index group, and global best sellers over one, four and all weeks) and the retriever's first
+50, merged by reciprocal rank fusion~\cite{cormack2009} into at most 150 candidates per
+customer.
+
+Both rerankers score the same candidates with the same 64 features, all computed from data
+before $C$: 15 categorical (article attributes, age bucket, membership status) and 49
+numerical, namely the retrieval rank and score, popularity and momentum of the user and the
+article, user--article repurchase and taxonomy affinity, a favourite-group match and price
+features. They are trained on the labels of the ranker\_train week, keeping customers with at
+least one bought candidate.
+
+\emph{LightGBM}~\cite{ke2017} optimises the LambdaRank objective~\cite{burges2010} for
+NDCG@12 with 63 leaves, learning rate 0.05, row and column subsampling of 0.8, $L_1 = 0.1$ and
+$L_2 = 1$, up to 1000 trees with early stopping after 50 rounds on validation NDCG@12.
+
+\emph{Neural reranker.} The article ID (32 dimensions) and each categorical feature
+(8 dimensions) are embedded. A DIN-style target attention~\cite{zhou2018} pools the customer's
+last 50 purchases, with recency positions, using the candidate's embedding as the query; a
+customer without history yields an exact zero vector. The pooled history, the embeddings and
+the standardised numerical features are concatenated and fed to a DCN-V2 cross
+network~\cite{wang2021} with two cross layers in parallel with an MLP (128, 64; dropout 0.2).
+ListNet~\cite{cao2007} trains it on whole candidate lists, 64 customers per batch; pointwise
+binary cross-entropy is the ablation. AdamW (learning rate $10^{-3}$, weight decay $10^{-4}$),
+cosine schedule, gradient clipping at 5, up to 10 epochs with patience 3 on validation.
+
+\emph{Blend.} The final list fuses the two rerankers' rankings by weighted reciprocal rank
+fusion, $\sum_m w_m/(60 + r_m(i))$, with $w = 0.8$ for LightGBM and $0.2$ for the neural model,
+the best of a sweep from 0.7 to 0.9 on val. Model and blend are then frozen: for the test week
+both rerankers are refitted on the val labels with the selected number of trees (309) and
+epochs (1), and the blend weight is kept.
+
+\subsection{Serving system}
+\label{sec:serving}
+The product answers \code{GET /recommend?customer\_id=\dots} with twelve articles. It is split
+in two so that the container is small and the request path is cheap (Fig.~\ref{fig:system}).
+
+\emph{Offline export} (\code{make serve-export}), as of the day after the data ends
+($C = $ 2020-09-23): the item tower is run over all 105,542 articles and the user tower over the
+738,405 customers who bought in the retriever's training window; the vectors are stored as
+float32 and float16 arrays. The export also stores every customer's recent purchases and the
+popular list, computed by calling the evaluation module's baseline code, and the article names
+shown in the demo.
+
+\emph{Online}, a FastAPI service maps the hashed \code{customer\_id} to its index by binary
+search over a sorted 64-bit key, looks up the user vector and searches an exact FAISS
+inner-product index (an HNSW index~\cite{malkov2020} with $M = 32$ and $ef = 128$ is the
+alternative). Customers without a trained vector fall back to \emph{recent}, and customers
+without any purchase, including IDs the shop has never seen, to \emph{popular}; the response
+states which model answered. The Docker image holds only Python, FastAPI, numpy, FAISS and the
+exported arrays: no PyTorch and no training data. A demo page lets the user pick a real or a
+new customer, switch models and see the customer's past purchases next to the recommendations.
+Unit tests check, for every customer of a synthetic dataset, that the served \emph{recent}
+and \emph{popular} lists are identical to those the evaluation scores, and that the FAISS
+index returns the exact top-$k$. On the real data, the served two-tower lists match those of
+the retrieval module's own evaluation (Section~\ref{sec:deployment}). The rerankers are not
+served online: their features need the full purchase history, so they would run as a nightly
+batch job whose top-12 lists the API returns like the recent-purchase lists.
+
+% ---------------------------------------------------------------------------------------------
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Data}
+We use the H\&M Personalized Fashion Recommendations data~\cite{hm2022}: purchases, article
+metadata and customer attributes from September 2018 to September 2020
+(Table~\ref{tab:data}). It is distributed under the competition's terms for non-commercial and
+academic use; customers are identified by hashed IDs, and we use age only as a bucket. The
+product images are not used. Fig.~\ref{fig:weekly} shows the weekly volume with its sales peaks.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{data_weekly_transactions.png}
+\caption{Weekly purchases over the two years of data; dashed lines mark the target weeks of
+the three splits.}
+\label{fig:weekly}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Dataset statistics, 2018-09-20 to 2020-09-22 (\code{runs/data/data\_stats.json}).}
+\label{tab:data}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lr}
+\hline
+Transactions & 31,788,324 \\
+Customers (with a purchase) & 1,371,980 (1,362,281) \\
+Articles (ever sold) & 105,542 (104,547) \\
+Purchases on the top 1\% of articles & 18.6\% \\
+Median purchases per customer & 9 \\
+\hline
+Val week: buyers with no earlier purchase & 7.49\% \\
+\quad with none in the last 26 weeks & 16.79\% \\
+Val week: pairs with a never-sold article & 5.00\% \\
+\quad with an article the buyer had bought & 3.93\% \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Splits and protocol}
+Weeks run from Wednesday to Tuesday. The last three weeks are the targets of three splits
+(Table~\ref{tab:splits}): \emph{ranker\_train} (2020-09-02 to 09-08) supplies labels to fit the
+rerankers, \emph{val} (09-09 to 09-15) is used for every choice of model and
+hyperparameter, and \emph{test} (09-16 to 09-22) is evaluated once, at the end. For a split
+with cutoff $C$ every input (history, features, purchase sequences) uses only $t < C$. The
+retriever is trained once, on the 26 weeks before the ranker\_train cutoff, and applied at the
+later cutoffs with their purchase histories. The rerankers are fitted on ranker\_train labels
+and tuned on val; for the test week they are refitted on val labels with the chosen
+hyperparameters. A shared guard raises an error when a model is applied to a week inside its
+training data, or when a model fitted on labels is evaluated on the same week, and the
+evaluation tool refuses the test split without an explicit flag.
+
+% split_sizes.tex is generated by src/data/eda.py as a one-column table; it needs the full width.
+\begingroup
+\renewenvironment{table}[1][t]{\begin{table*}[#1]}{\end{table*}}
+\input{tables/split_sizes.tex}
+\endgroup
+
+\subsection{Metrics}
+MAP@12, the competition's metric, is the primary one:
+\begin{equation}
+\mathrm{AP@12}(u) = \frac{1}{\min(|G_u|, 12)}\sum_{k=1}^{12} P_u(k)\,\mathrm{rel}_u(k),
+\end{equation}
+where $P_u(k)$ is the precision of the first $k$ items and $\mathrm{rel}_u(k) = 1$ if the
+$k$-th item is in $G_u$. NDCG@12 uses the ideal list of $\min(|G_u|, 12)$ hits, and
+Recall@$K = |L_u^{K} \cap G_u| / |G_u|$, with $K$ up to 100 for the candidate stage. Each metric
+is averaged over \emph{all} buyers of the target week (72,019 for val), cold ones included; a
+customer without a list scores 0. We also report it by activity (0, 1--4, 5--19, 20+ purchases
+before $C$) and for cold customers, with no purchase before $C$ or none in the last 26 weeks.
+
+\subsection{Implementation and compute}
+Python 3.13 with polars, PyTorch, LightGBM and FAISS; all versions are pinned in
+\code{requirements.txt}. Training runs on one 20\,GB MIG slice of an A100 (about two sevenths of
+the GPU). The retriever uses bf16 autocast, batches of 4096 purchases, AdamW (learning rate
+$10^{-3}$, weight decay $10^{-4}$) and up to 15 epochs, with early stopping when val
+Recall@100 has not improved for three epochs. An epoch takes about 80\,s; training stopped
+after epoch 14 and the checkpoint of epoch 11 is kept. Fitting the rerankers takes 45\,s
+(LightGBM) and 88\,s (neural) on the ranker\_train candidates. Seeds are fixed to 42. Every evaluation writes
+a JSON run log under \code{runs/}, from which the result tables are generated, and the
+\code{Makefile} reproduces each step from a clean checkout.
+
+\subsection{Deployment measurements}
+We measure on a MacBook Air (Apple silicon, 10 cores, 16\,GB), one server worker, natively and
+in Docker. Each row of Table~\ref{tab:latency} is 1000 sequential requests for $k = 12$ after
+50 warm-up requests, cycling through 24 real customers with at least eight past purchases; the
+cold-start row uses random unknown IDs. Memory is the peak resident set size of the API
+process, and sizes come from the export manifest.
+
+% ---------------------------------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+
+\subsection{Overall accuracy}
+Table~\ref{tab:eval_results} lists the models on the validation week; the numbers are
+generated from the tracked run logs. Among the baselines, the customer's own recent purchases
+reach a MAP@12 of 0.0243, 3.7 times the 0.0066 of last week's best sellers, and best sellers
+counted over 26 weeks fall to 0.0027: what sold last week predicts next week far better than
+what sold over half a year, in line with the drift visible in Fig.~\ref{fig:weekly}. The
+two-stage model (Table~\ref{tab:ranking}) reaches 0.0306, 26\% above the recent-purchase
+baseline, while the two-tower's own top 12 reach only 0.0081. \todo{test week: the frozen
+blend and the baselines, scored once.}
+
+\input{tables/eval_results.tex}
+
+\subsection{Retrieval}
+Table~\ref{tab:pool} shows how many of the val week's purchases each candidate source contains.
+The two-tower's top 100 hold 5.3\% of them, less than half of what the heuristic generator
+finds in the same number of slots (12.6\%): repurchases and group best sellers, which the
+heuristics list directly, account for much of fashion demand. The two sources are
+complementary, however: adding the retriever's top 50 to the heuristic 100 raises the recall
+of the pool to 14.4\%, a relative gain of 14\%, and this pool bounds what any reranker can
+achieve. Adding a popularity prior (weight 0.3) to the retriever's scores for customers
+without a purchase in the last 26 weeks lifts their Recall@100 only from 0.026 to 0.027, so
+these customers are left to the heuristics.
+
+\begin{table}[t]
+\centering
+\caption{Recall of the candidate pool on val, the share of the week's purchases among a
+customer's candidates (72,019 buyers; \code{notebooks/ranking\_merged.ipynb}).}
+\label{tab:pool}
+\footnotesize
+\begin{tabular}{lrr}
+\hline
+Candidate source & Candidates & Recall \\
+\hline
+Two-tower, top 12 & 12 & 0.018 \\
+Two-tower, top 100 & 100 & 0.053 \\
+Heuristic generator & 100 & 0.126 \\
+Heuristic 100 + two-tower 50 (RRF) & $\le$150 & 0.144 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Reranking}
+Table~\ref{tab:ranking} compares the rerankers on the same candidates and features. LightGBM
+reaches a MAP@12 of 0.0305 and the neural DIN + DCN-V2 model 0.0293, 4\% lower, although the
+neural model predicts twice as fast. The two agree on only 57\% of their top 12 (mean Jaccard
+0.42) and on the first article for 48\% of the customers, yet their accuracy is close; fusing
+them gains little (0.0306), and the gain is flat over blend weights from 0.7 to 0.9
+(MAP@12 0.0305 to 0.0306). With Recall@12 of 0.061 against a pool recall of 0.144, the rerankers
+place 42\% of the reachable purchases in the final list.
+
+% ranking_comparison.tex is generated by src/ranking/compare.py as a one-column table; it needs
+% the full width and a label.
+\begingroup
+\renewenvironment{table}[1][t]{\begin{table*}[#1]\footnotesize}{\label{tab:ranking}\end{table*}}
+\input{tables/ranking_comparison.tex}
+\endgroup
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{eval_cold_start.png}
+\caption{MAP@12 on the validation week by the number of earlier purchases (left) and for cold
+and warm customers (right), where \emph{cold, all history} means no purchase before the cutoff
+and \emph{cold, window} no purchase in the last 26 weeks.}
+\label{fig:cold}
+\end{figure*}
+
+\subsection{Cold start and customer groups}
+Fig.~\ref{fig:cold} splits the validation week by customer history. For the 5,395 buyers
+without any earlier purchase, the recent-purchase baseline has nothing to repeat and equals
+popularity (MAP@12 0.0064). Its advantage is largest for occasional customers with one to four
+purchases (0.0328 against 0.0080) and remains for the 47,888 heavy customers with twenty or
+more (0.0256 against 0.0059). For the 12,094 customers who bought nothing in the last 26 weeks,
+their old purchases are slightly worse than last week's best sellers (0.0063 against 0.0074):
+stale history does not help. The blended two-stage model is ahead in every group (its run
+log under \code{runs/ranking}): 0.0088 against 0.0064 for customers
+without history, 0.0397 against 0.0328 for one to four purchases, 0.0326 against 0.0242 for
+five to nineteen and 0.0316 against 0.0256 for twenty or more. Its largest relative gain is
+for customers away for 26 weeks, 0.0122 against 0.0074, where its group and global best
+sellers replace stale purchases.
+
+\subsection{Deployment}
+\label{sec:deployment}
+Table~\ref{tab:latency} gives the request latency of the API, measured as described in
+Section~\ref{sec:setup}. For the list-based models the handler itself takes about 0.01\,ms and
+almost all of the latency is HTTP and JSON: under 0.5\,ms natively and about 0.9\,ms in the
+container. The two-tower adds an exact search over 105,542 vectors of 64 dimensions, 0.5\,ms
+natively and 1.0\,ms in Docker at the 95th percentile, so a request takes about 1.1\,ms
+natively and 2.2\,ms in the container. An HNSW index cuts the native search to 0.2\,ms but
+returns only 97.9\% of the exact top 12 (95.6\% of the top 100, over 5,000 customers), so the
+service uses the exact index. A single worker answers about 1000 two-tower requests per second
+natively and 500 in the container.
+
+\emph{Served equals evaluated.} Exported at the val cutoff, the served two-tower lists are
+identical to those of the retrieval module's evaluation for 98.1\% of the 59,286 val buyers
+with a trained vector; for 99.7\% they contain the same twelve articles, and the rest differ
+only between near-tied scores (median gap $1.5 \cdot 10^{-5}$) because user vectors are stored
+in float16. Served with its fallbacks, the two-tower scores a MAP@12 of 0.0100 on all val
+buyers, against 0.0081 without them.
+
+\begin{table}[t]
+\centering
+\caption{API latency in ms for $k = 12$, 1000 sequential requests per row
+(\code{runs/serving/latency*.json}).}
+\label{tab:latency}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llrrr}
+\hline
+Run & Requests for (model) & p50 & p95 & p99 \\
+\hline
+Native & known (two-tower, exact) & 0.96 & 1.13 & 1.41 \\
+       & known (two-tower, HNSW) & 0.67 & 0.73 & 0.80 \\
+       & known (recent) & 0.49 & 0.54 & 0.59 \\
+       & known (popular) & 0.49 & 0.51 & 0.54 \\
+       & unknown (popular) & 0.44 & 0.47 & 0.50 \\
+Docker & known (two-tower, exact) & 1.86 & 2.19 & 2.76 \\
+       & known (recent) & 0.87 & 1.06 & 1.49 \\
+       & known (popular) & 0.90 & 1.14 & 1.57 \\
+       & unknown (popular) & 0.83 & 0.96 & 1.40 \\
+\hline
+\end{tabular}
+\end{table}
+
+\emph{Size and memory.} The trained retriever has 96.4\,M parameters, 368\,MB in float32; its
+checkpoint with the optimiser state takes 1.16\,GB. The API never loads it: the exported item
+vectors take 26\,MB (float32) and the user vectors of 738,405 customers 90\,MB (float16), 3\,MB
+more for their row index. The other artifacts (recent purchases of 1,362,281 customers, the
+popular list, the customer lookup and article names) take 72.5\,MB, 191\,MB in all. The Docker
+image is 485\,MB: 159\,MB Python base image, 125\,MB the four Python packages and 201\,MB the
+artifacts. The API process peaks at 332\,MB of memory natively (365\,MB with HNSW) and
+316\,MB in the container, and loads its artifacts in 0.15\,s. The whole export takes under
+10\,s on the laptop CPU. \emph{Cost:} one server process on a laptop CPU is enough, so the
+service fits the smallest cloud instances, with no GPU at serving time.
+
+% ---------------------------------------------------------------------------------------------
+\section{Discussion and Limitations}
+
+\emph{Strong simple baselines.} A customer's own recent purchases are hard to beat in fashion
+retail: the baseline is a lookup, yet it multiplies the MAP@12 of popularity by 3.7. As warned
+by~\cite{dacrema2019}, we report it next to every neural model. On its own, our two-tower
+retriever is three times weaker than this lookup; only as one of two candidate sources, with a
+reranker that sees repurchase features, does the system beat it, by 26\% on val.
+\todo{and on test.}
+
+\emph{Freshness.} Popularity over one week beats popularity over 26 weeks by 2.4 times, and old
+purchases do not help customers who have been away for half a year. Recommendations must be
+recomputed often; our export takes seconds for the list-based models, so a nightly refresh is
+cheap, while the two-tower vectors need the GPU.
+
+\emph{Who can be served.} 91\% of the retriever's parameters are customer-ID embeddings, which
+exist only for customers seen in training. The serving cascade handles everyone else, but a new
+customer only ever sees best sellers. Content features alone (age, membership, first purchases)
+could serve new customers sooner.
+
+\emph{Neural versus boosted reranker.} On 64 tabular features the boosted trees remain
+slightly better than the neural reranker and need no tuning of the schedule; the neural model
+stopped improving after one epoch. Their low overlap suggests that they use the features
+differently, but the blend recovers little of that difference.
+
+\emph{Limitations.} All results come from one retailer, offline, on single target weeks and a
+single seed, without confidence intervals; the ablations planned in the proposal (ID-only
+towers, logQ on and off, BCE against ListNet, rerankers without the purchase sequence) are not
+part of the tracked runs and are not reported; an online test with real customers might rank the
+models differently. The served lists are a snapshot as of 2020-09-23 and do not react to
+purchases made after it. Latency was measured on one laptop with sequential requests, not
+under concurrent load. Product images and text descriptions were not used, although they could
+help with the 5\% of purchases of never-sold articles. Prices in the data are normalised by
+H\&M, so price features capture only relative price.
+
+% ---------------------------------------------------------------------------------------------
+\section{Conclusion}
+We built a two-stage recommender for fashion retail on the H\&M data, evaluated it on a
+leak-free, time-based protocol against strong baselines, and deployed it as a CPU service with
+a demo page: a 485\,MB Docker image without PyTorch that answers in about 1\,ms and has an
+answer for every customer, known or new. On the validation week the two-stage model improves
+MAP@12 by 26\% over the customer's own recent purchases, the strongest baseline.
+\todo{test result, one sentence.} Next steps are using images and descriptions for new
+articles, serving the reranked lists from a nightly batch job, and refreshing the exported
+vectors daily.
+
+% ---------------------------------------------------------------------------------------------
+\section*{Tools and Acknowledgements}
+Training ran on the AI Academy's A100 GPUs (Hyperstack) provided for the course. We used
+Python, polars, PyTorch, LightGBM, FAISS, FastAPI and Docker. \emph{AI assistance:}
+I.~Aghazada used Claude (Anthropic) to help write the serving code, its tests and benchmark,
+and to draft this report; every line and number was reviewed, run and checked by the authors.
+\todo{each member: which AI tools you used and for what, or that you used none.}
+
+% ---------------------------------------------------------------------------------------------
+\begin{thebibliography}{99}
+
+\bibitem{hm2022}
+C.~Garc\'{i}a~Ling, ElizabethHMGroup, FridaRim, inversion, J.~Ferrando, Maggie, neuraloverflow,
+and xlsrln, ``H\&M personalized fashion recommendations,'' Kaggle, 2022. [Online]. Available:
+\url{https://kaggle.com/competitions/h-and-m-personalized-fashion-recommendations}
+
+\bibitem{covington2016}
+P.~Covington, J.~Adams, and E.~Sargin, ``Deep neural networks for YouTube recommendations,''
+in \emph{Proc. 10th ACM Conf. Recommender Systems (RecSys)}, 2016, pp.~191--198.
+
+\bibitem{yi2019}
+X.~Yi, J.~Yang, L.~Hong, D.~Z. Cheng, L.~Heldt, A.~Kumthekar, Z.~Zhao, L.~Wei, and E.~Chi,
+``Sampling-bias-corrected neural modeling for large corpus item recommendations,'' in
+\emph{Proc. 13th ACM Conf. Recommender Systems (RecSys)}, 2019, pp.~269--277.
+
+\bibitem{huang2020}
+J.-T. Huang, A.~Sharma, S.~Sun, L.~Xia, D.~Zhang, P.~Pronin, J.~Padmanabhan, G.~Ottaviano, and
+L.~Yang, ``Embedding-based retrieval in Facebook search,'' in \emph{Proc. 26th ACM SIGKDD Int.
+Conf. Knowledge Discovery \& Data Mining}, 2020, pp.~2553--2561.
+
+\bibitem{johnson2019}
+J.~Johnson, M.~Douze, and H.~J\'{e}gou, ``Billion-scale similarity search with GPUs,''
+\emph{IEEE Trans. Big Data}, vol.~7, no.~3, pp.~535--547, 2021.
+
+\bibitem{malkov2020}
+Y.~A. Malkov and D.~A. Yashunin, ``Efficient and robust approximate nearest neighbor search
+using hierarchical navigable small world graphs,'' \emph{IEEE Trans. Pattern Anal. Mach.
+Intell.}, vol.~42, no.~4, pp.~824--836, 2020.
+
+\bibitem{burges2010}
+C.~J.~C. Burges, ``From RankNet to LambdaRank to LambdaMART: An overview,'' Microsoft Research,
+Tech. Rep. MSR-TR-2010-82, 2010.
+
+\bibitem{ke2017}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye, and T.-Y. Liu, ``LightGBM: A highly
+efficient gradient boosting decision tree,'' in \emph{Advances in Neural Information Processing
+Systems 30}, 2017, pp.~3146--3154.
+
+\bibitem{zhou2018}
+G.~Zhou, X.~Zhu, C.~Song, Y.~Fan, H.~Zhu, X.~Ma, Y.~Yan, J.~Jin, H.~Li, and K.~Gai, ``Deep
+interest network for click-through rate prediction,'' in \emph{Proc. 24th ACM SIGKDD Int. Conf.
+Knowledge Discovery \& Data Mining}, 2018, pp.~1059--1068.
+
+\bibitem{wang2021}
+R.~Wang, R.~Shivanna, D.~Cheng, S.~Jain, D.~Lin, L.~Hong, and E.~Chi, ``DCN V2: Improved deep
+\& cross network and practical lessons for web-scale learning to rank systems,'' in
+\emph{Proc. Web Conf. (WWW)}, 2021, pp.~1785--1797.
+
+\bibitem{cao2007}
+Z.~Cao, T.~Qin, T.-Y. Liu, M.-F. Tsai, and H.~Li, ``Learning to rank: From pairwise approach to
+listwise approach,'' in \emph{Proc. 24th Int. Conf. Machine Learning (ICML)}, 2007,
+pp.~129--136.
+
+\bibitem{dacrema2019}
+M.~Ferrari~Dacrema, P.~Cremonesi, and D.~Jannach, ``Are we really making much progress? A
+worrying analysis of recent neural recommendation approaches,'' in \emph{Proc. 13th ACM Conf.
+Recommender Systems (RecSys)}, 2019, pp.~101--109.
+
+\bibitem{meng2020}
+Z.~Meng, R.~McCreadie, C.~Macdonald, and I.~Ounis, ``Exploring data splitting strategies for
+the evaluation of recommendation models,'' in \emph{Proc. 14th ACM Conf. Recommender Systems
+(RecSys)}, 2020, pp.~681--686.
+
+\bibitem{cormack2009}
+G.~V.~Cormack, C.~L.~A.~Clarke, and S.~B\"{u}ttcher, ``Reciprocal rank fusion outperforms
+Condorcet and individual rank learning methods,'' in \emph{Proc. 32nd Int. ACM SIGIR Conf.},
+2009, pp.~758--759.
+
+\end{thebibliography}
+
+\end{document}

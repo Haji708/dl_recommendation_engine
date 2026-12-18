@@ -2,11 +2,12 @@
 
 | Index | Requests for | Model (served by) | p50 ms | p95 ms | p99 ms | Server p95 ms | Req/s |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| - | known customers | recent | 0.88 | 1.11 | 1.59 | 0.01 | 1085 |
-| - | known customers | popular | 0.87 | 1.01 | 1.39 | 0.01 | 1118 |
-| - | unknown customers | recent (popular) | 0.81 | 0.99 | 1.47 | 0.01 | 1186 |
+| flat | known customers | two_tower | 1.86 | 2.19 | 2.76 | 0.99 | 525 |
+| flat | known customers | recent | 0.87 | 1.06 | 1.49 | 0.01 | 1110 |
+| flat | known customers | popular | 0.90 | 1.14 | 1.57 | 0.01 | 1068 |
+| flat | unknown customers | two_tower (popular) | 0.83 | 0.96 | 1.40 | 0.01 | 1176 |
 
-Index -: artifacts 72.5 MB, peak RSS 158.1 MB, startup 0.04 s.
-Docker image team04-recommender: 484.5 MB.
+Index flat: artifacts 191.3 MB, peak RSS 315.9 MB, startup 0.15 s.
+Docker image team04-recommender: 484.9 MB (artifacts 201.0 MB, python packages 125.0 MB, code 0.0 MB, python base image 158.9 MB).
 
 Machine: macOS-26.5, arm, 10 CPUs, Python 3.13.15; 1000 sequential requests per row after 50 warm-up, k = 12.

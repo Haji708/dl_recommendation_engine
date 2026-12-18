@@ -91,3 +91,13 @@ docker-latency: ## latency/memory of the container -> runs/serving/latency_docke
 	sleep 3
 	$(PY) scripts/latency.py --url http://127.0.0.1:8766 --tag docker --docker-image team04-recommender; \
 	status=$$?; docker stop team04-bench >/dev/null; exit $$status
+
+# ---------- report ----------
+.PHONY: report
+
+report:         ## report/report.pdf (IEEE); needs tectonic (brew install tectonic)
+	cd report && tectonic -X compile report.tex
+
+slides:         ## presentation/presentation.pdf: charts from runs/, then the deck (needs tectonic)
+	$(PY) presentation/make_figures.py
+	cd presentation && tectonic -X compile presentation.tex

@@ -1,6 +1,6 @@
 {
-  "measured_at": "2026-12-17 22:47:35",
-  "git_commit": "c5eb511",
+  "measured_at": "2026-12-18 20:35:42",
+  "git_commit": "fc98992",
   "machine": {
     "platform": "macOS-26.5",
     "cpu": "arm",
@@ -11,17 +11,40 @@
   "warmup": 50,
   "servers": [
     {
-      "index": null,
+      "index": "flat",
       "models": [
+        "two_tower",
         "recent",
         "popular"
       ],
-      "startup_seconds": 0.02,
-      "rss_after_load_mb": 171.1,
-      "rss_peak_mb": 171.3,
-      "artifacts_mb": 72.5,
-      "two_tower": null,
+      "startup_seconds": 0.14,
+      "rss_after_load_mb": 332.0,
+      "rss_peak_mb": 332.0,
+      "artifacts_mb": 191.3,
+      "two_tower": {
+        "checkpoint_mb": 1103.0,
+        "checkpoint_epoch": 11,
+        "n_parameters": 96382460,
+        "weights_fp32_mb": 367.7,
+        "dim": 64,
+        "n_users": 738405
+      },
       "results": [
+        {
+          "scenario": "known customers",
+          "model": "two_tower",
+          "requests": 1000,
+          "served_by": [
+            "two_tower"
+          ],
+          "p50_ms": 0.958,
+          "p95_ms": 1.133,
+          "p99_ms": 1.41,
+          "mean_ms": 0.985,
+          "server_p50_ms": 0.423,
+          "server_p95_ms": 0.497,
+          "requests_per_s": 1013.3
+        },
         {
           "scenario": "known customers",
           "model": "recent",
@@ -29,13 +52,13 @@
           "served_by": [
             "recent"
           ],
-          "p50_ms": 0.484,
-          "p95_ms": 0.529,
-          "p99_ms": 0.584,
-          "mean_ms": 0.492,
+          "p50_ms": 0.489,
+          "p95_ms": 0.537,
+          "p99_ms": 0.592,
+          "mean_ms": 0.496,
           "server_p50_ms": 0.006,
-          "server_p95_ms": 0.007,
-          "requests_per_s": 2029.6
+          "server_p95_ms": 0.009,
+          "requests_per_s": 2012.4
         },
         {
           "scenario": "known customers",
@@ -44,28 +67,110 @@
           "served_by": [
             "popular"
           ],
-          "p50_ms": 0.485,
-          "p95_ms": 0.523,
-          "p99_ms": 0.59,
-          "mean_ms": 0.488,
+          "p50_ms": 0.486,
+          "p95_ms": 0.513,
+          "p99_ms": 0.543,
+          "mean_ms": 0.484,
           "server_p50_ms": 0.005,
           "server_p95_ms": 0.006,
-          "requests_per_s": 2045.2
+          "requests_per_s": 2060.1
         },
         {
           "scenario": "unknown customers",
-          "model": "recent",
+          "model": "two_tower",
           "requests": 1000,
           "served_by": [
             "popular"
           ],
-          "p50_ms": 0.443,
+          "p50_ms": 0.442,
           "p95_ms": 0.467,
-          "p99_ms": 0.5,
-          "mean_ms": 0.451,
+          "p99_ms": 0.503,
+          "mean_ms": 0.449,
           "server_p50_ms": 0.005,
           "server_p95_ms": 0.007,
-          "requests_per_s": 2215.1
+          "requests_per_s": 2224.0
+        }
+      ]
+    },
+    {
+      "index": "hnsw",
+      "models": [
+        "two_tower",
+        "recent",
+        "popular"
+      ],
+      "startup_seconds": 0.63,
+      "rss_after_load_mb": 364.7,
+      "rss_peak_mb": 365.1,
+      "artifacts_mb": 191.3,
+      "two_tower": {
+        "checkpoint_mb": 1103.0,
+        "checkpoint_epoch": 11,
+        "n_parameters": 96382460,
+        "weights_fp32_mb": 367.7,
+        "dim": 64,
+        "n_users": 738405
+      },
+      "results": [
+        {
+          "scenario": "known customers",
+          "model": "two_tower",
+          "requests": 1000,
+          "served_by": [
+            "two_tower"
+          ],
+          "p50_ms": 0.668,
+          "p95_ms": 0.729,
+          "p99_ms": 0.796,
+          "mean_ms": 0.675,
+          "server_p50_ms": 0.166,
+          "server_p95_ms": 0.196,
+          "requests_per_s": 1478.6
+        },
+        {
+          "scenario": "known customers",
+          "model": "recent",
+          "requests": 1000,
+          "served_by": [
+            "recent"
+          ],
+          "p50_ms": 0.488,
+          "p95_ms": 0.517,
+          "p99_ms": 0.557,
+          "mean_ms": 0.495,
+          "server_p50_ms": 0.005,
+          "server_p95_ms": 0.007,
+          "requests_per_s": 2016.6
+        },
+        {
+          "scenario": "known customers",
+          "model": "popular",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.491,
+          "p95_ms": 0.517,
+          "p99_ms": 0.549,
+          "mean_ms": 0.492,
+          "server_p50_ms": 0.005,
+          "server_p95_ms": 0.006,
+          "requests_per_s": 2029.7
+        },
+        {
+          "scenario": "unknown customers",
+          "model": "two_tower",
+          "requests": 1000,
+          "served_by": [
+            "popular"
+          ],
+          "p50_ms": 0.44,
+          "p95_ms": 0.468,
+          "p99_ms": 0.491,
+          "mean_ms": 0.448,
+          "server_p50_ms": 0.005,
+          "server_p95_ms": 0.007,
+          "requests_per_s": 2226.2
         }
       ]
     }

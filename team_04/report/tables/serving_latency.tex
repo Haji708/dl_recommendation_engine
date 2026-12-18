@@ -4,8 +4,13 @@
 Index & Requests for & Model & p50 & p95 & p99 & Server p95 \\
  & & & \multicolumn{4}{c}{ms} \\
 \midrule
-- & known customers & recent & 0.48 & 0.53 & 0.58 & 0.01 \\
-- & known customers & popular & 0.48 & 0.52 & 0.59 & 0.01 \\
-- & unknown customers & recent (popular) & 0.44 & 0.47 & 0.50 & 0.01 \\
+flat & known customers & two-tower & 0.96 & 1.13 & 1.41 & 0.50 \\
+flat & known customers & recent & 0.49 & 0.54 & 0.59 & 0.01 \\
+flat & known customers & popular & 0.49 & 0.51 & 0.54 & 0.01 \\
+flat & unknown customers & two-tower (popular) & 0.44 & 0.47 & 0.50 & 0.01 \\
+hnsw & known customers & two-tower & 0.67 & 0.73 & 0.80 & 0.20 \\
+hnsw & known customers & recent & 0.49 & 0.52 & 0.56 & 0.01 \\
+hnsw & known customers & popular & 0.49 & 0.52 & 0.55 & 0.01 \\
+hnsw & unknown customers & two-tower (popular) & 0.44 & 0.47 & 0.49 & 0.01 \\
 \bottomrule
 \end{tabular}
