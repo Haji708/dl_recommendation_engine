@@ -1,0 +1,13 @@
+\begin{table}[t]
+\centering
+\caption{Stage-2 reranking comparison on the \texttt{val} split.}
+\begin{tabular}{lllrrrrr}
+\toprule
+Run & Family & Loss / Obj & MAP@12 & NDCG@12 & Recall@12 & Train (s) & Predict (s) \\
+\midrule
+blend\_rrf\_locked & ensemble & rrf(w=0.80) & 0.03059 & 0.04466 & 0.06052 & 0.0 & 0.0 \\
+lgbm\_lambdarank & lightgbm & lambdarank & 0.03047 & 0.04449 & 0.06052 & 44.6 & 23.5 \\
+neural\_listnet & neural & listnet & 0.02926 & 0.04305 & 0.05914 & 88.0 & 11.2 \\
+\bottomrule
+\end{tabular}
+\end{table}

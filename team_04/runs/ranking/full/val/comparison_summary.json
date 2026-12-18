@@ -1,0 +1,22 @@
+{
+  "variant": "full",
+  "split": "val",
+  "n_runs": 3,
+  "best_run": "blend_rrf_locked",
+  "best_map@12": 0.03059133695776479,
+  "overlaps": [
+    {
+      "model_a": "lgbm_lambdarank",
+      "model_b": "neural_listnet",
+      "n_users": 72019.0,
+      "mean_jaccard@12": 0.4158063115806461,
+      "mean_overlap_rate@12": 0.5738624529638012,
+      "top1_agreement": 0.4770130104555742
+    }
+  ],
+  "artifacts": {
+    "markdown": "/home/haji708/Desktop/dl_recommendation_engine/team_04/report/tables/ranking_comparison.md",
+    "latex": "/home/haji708/Desktop/dl_recommendation_engine/team_04/report/tables/ranking_comparison.tex",
+    "figure": "/home/haji708/Desktop/dl_recommendation_engine/team_04/report/figures/ranking_comparison.png"
+  }
+}
