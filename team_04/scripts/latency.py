@@ -134,7 +134,8 @@ def write_tables(report: dict, suffix: str = "") -> None:
     m = report["machine"]
     if report.get("docker_image"):
         d = report["docker_image"]
-        lines.append(f"Docker image {d['name']}: {d['size_mb']} MB.")
+        lines.append(f"Docker image {d['name']}: {d['size_mb']} MB ("
+                     + ", ".join(f"{name} {mb} MB" for name, mb in d["layers_mb"].items()) + ").")
     lines.append(f"\nMachine: {m['platform']}, {m['cpu']}, {m['cpus']} CPUs, Python {m['python']}; "
                  f"{report['requests_per_scenario']} sequential requests per row after {report['warmup']} warm-up, k = 12.")
 
@@ -146,6 +147,26 @@ def write_tables(report: dict, suffix: str = "") -> None:
         "\\begin{tabular}{lllrrrr}\n\\toprule\n"
         "Index & Requests for & Model & p50 & p95 & p99 & Server p95 \\\\\n"
         " & & & \\multicolumn{4}{c}{ms} \\\\\n\\midrule\n" + "\n".join(tex) + "\n\\bottomrule\n\\end{tabular}\n")
+
+
+def docker_image_size(image: str) -> dict:
+    """Size of an image as the sum of its layers, with the biggest parts named, in MB.
+
+    `docker image inspect .Size` is not used: with the containerd image store it also counts the
+    compressed copy of every layer, which is neither the size on a server nor the download.
+    """
+    def mb(text: str) -> float:  # docker prints sizes like 201MB, 43.8MB, 12.3kB, 0B (SI units)
+        unit = next(u for u in ("kB", "MB", "GB", "B") if text.endswith(u))
+        return float(text[:-len(unit)]) * {"B": 1e-6, "kB": 1e-3, "MB": 1.0, "GB": 1e3}[unit]
+
+    history = subprocess.run(["docker", "history", "--no-trunc", "--format", "{{.Size}}\t{{.CreatedBy}}", image],
+                             capture_output=True, text=True, check=True).stdout
+    sizes = [(mb(size.strip()), cmd) for size, cmd in (line.split("\t", 1) for line in history.splitlines())]
+    parts = {"artifacts": "COPY artifacts/serving", "python packages": "pip install", "code": "COPY src/"}
+    layers = {name: round(sum(s for s, cmd in sizes if key in cmd), 1) for name, key in parts.items()}
+    total = sum(s for s, _ in sizes)
+    layers["python base image"] = round(total - sum(layers.values()), 1)
+    return {"name": image, "size_mb": round(total, 1), "layers_mb": layers}
 
 
 def main() -> None:
@@ -185,9 +206,7 @@ def main() -> None:
         "servers": servers,
     }
     if args.docker_image:
-        size = subprocess.run(["docker", "image", "inspect", "--format", "{{.Size}}", args.docker_image],
-                              capture_output=True, text=True, check=True).stdout
-        report["docker_image"] = {"name": args.docker_image, "size_mb": round(int(size) / 1e6, 1)}
+        report["docker_image"] = docker_image_size(args.docker_image)
     suffix = f"_{args.tag}" if args.tag else ""
     out = ROOT / "runs" / "serving" / f"latency{suffix}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
