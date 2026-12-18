@@ -1,0 +1,88 @@
+{
+  "run_name": "twotower_05268",
+  "timestamp_utc": "2026-12-18T15:00:40.903543+00:00",
+  "variant": "full",
+  "stage": "retrieval",
+  "model_family": "retrieval",
+  "objective_or_loss": "in_batch_cosine_softmax",
+  "eval_split": "val",
+  "checkpoint_path": "/home/haji708/Desktop/dl_recommendation_engine/team_04/checkpoints/best_twotower.pt",
+  "predictions_path": "/home/haji708/Desktop/dl_recommendation_engine/team_04/data/predictions/ranking/twotower_05268_top12_val.parquet",
+  "n_exported_rows": 864228,
+  "timings": {
+    "train_sec": 0.0,
+    "predict_sec": 0.0
+  },
+  "metrics": {
+    "n_users": 72019,
+    "n_users_with_preds": 72019,
+    "map@12": 0.008116194768625023,
+    "ndcg@12": 0.012294396581551424,
+    "recall@12": 0.017921895669996322,
+    "pool_recall@100": 0.05267
+  },
+  "slices": {
+    "activity_bucket": {
+      "0": {
+        "n": 5395,
+        "n_pairs": 16510,
+        "map@12": 0.000674219450467299,
+        "ndcg@12": 0.0015511518908717036,
+        "recall@12": 0.002851356061845076
+      },
+      "1-4": {
+        "n": 4271,
+        "n_pairs": 10531,
+        "map@12": 0.020992010490225206,
+        "ndcg@12": 0.026439922800262215,
+        "recall@12": 0.035150042080503326
+      },
+      "5-19": {
+        "n": 14465,
+        "n_pairs": 37844,
+        "map@12": 0.010489033089275028,
+        "ndcg@12": 0.01522075165426144,
+        "recall@12": 0.02246466243497615
+      },
+      "20+": {
+        "n": 47888,
+        "n_pairs": 163025,
+        "map@12": 0.007089502102117809,
+        "ndcg@12": 0.011359183929098902,
+        "recall@12": 0.01671100832058244
+      }
+    },
+    "is_cold_user": {
+      "true": {
+        "n": 5395,
+        "n_pairs": 16510,
+        "map@12": 0.000674219450467299,
+        "ndcg@12": 0.0015511518908717036,
+        "recall@12": 0.002851356061845076
+      },
+      "false": {
+        "n": 66624,
+        "n_pairs": 211400,
+        "map@12": 0.008718822302868823,
+        "ndcg@12": 0.013164350428606798,
+        "recall@12": 0.01914226012103465
+      }
+    },
+    "is_cold_user_window": {
+      "true": {
+        "n": 12094,
+        "n_pairs": 37734,
+        "map@12": 0.002988186000246294,
+        "ndcg@12": 0.0048952277293500485,
+        "recall@12": 0.00729600597437347
+      },
+      "false": {
+        "n": 59925,
+        "n_pairs": 190176,
+        "map@12": 0.009151124064324152,
+        "ndcg@12": 0.013787688998714935,
+        "recall@12": 0.020066401468558925
+      }
+    }
+  }
+}

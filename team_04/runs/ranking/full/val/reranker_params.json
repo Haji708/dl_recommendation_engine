@@ -1,0 +1,23 @@
+{
+  "saved_at_utc": "2026-12-18T15:04:03.041340+00:00",
+  "variant": "full",
+  "train_split": "ranker_train",
+  "val_split": "val",
+  "candidate_source": "merged_quota_tt_fb",
+  "merge_quota": {
+    "fb_quota": 100,
+    "tt_quota": 50,
+    "max_candidates": 150,
+    "rrf_k": 60.0
+  },
+  "checkpoints": {
+    "lgbm_lambdarank": "/home/haji708/Desktop/dl_recommendation_engine/team_04/checkpoints/ranking/full/lgbm_lambdarank_ranker_train",
+    "neural_listnet": "/home/haji708/Desktop/dl_recommendation_engine/team_04/checkpoints/ranking/full/neural_listnet_ranker_train"
+  },
+  "blend": {
+    "method": "rrf",
+    "weight_a": 0.8,
+    "rrf_k": 60.0,
+    "top_k": 12
+  }
+}
